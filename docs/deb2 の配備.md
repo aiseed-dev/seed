@@ -263,6 +263,72 @@ curl -s -o /dev/null -w '%{http_code}\n' https://seed.aiseed.dev/p/no-such-1   #
 
 その後、作者が本人の PC で `seed invite <コード>` を入れ、「サーバーで読む」「話す（設定の札で読み取りと話すをサーバーに）」「公開」を一周する。公開の答えの url は `https://seed.aiseed.dev/public/<id>.md`（公開ファイルそのもの）、記録の頁は `https://seed.aiseed.dev/p/<id>`。
 
+## 2b. パスキーを入れる（2026-11-20 から。設計書 §5.22）
+
+置いてある deb2 に、人の層（パスキー）を足す手順。一つずつ打つ。設定のファイルは変えない（名は `/etc/seed/env` の `SEED_PUBLIC_URL` から取り、パスキーの台帳は token の台帳の隣 `/var/lib/seed/gate/passkeys.json` に出来る）。Caddy も変えない。
+
+[dev] コードを新しくする。
+
+```bash
+cd /opt/seed
+```
+
+```bash
+git pull --ff-only
+```
+
+```bash
+.venv/bin/pip install -q -e ".[server,lookup]"
+```
+
+```bash
+.venv/bin/pip show webauthn
+```
+
+`Version: 3.0.1`（3 の版）と出れば部品が入った。
+
+[root] サービスを起こし直す。
+
+```bash
+sudo systemctl restart seed
+```
+
+```bash
+curl -s https://seed.aiseed.dev/health
+```
+
+答えの中に `"passkey":true` が在れば使える。`false` なら、`/etc/seed/env` に `SEED_PUBLIC_URL=https://seed.aiseed.dev` と `SEED_TOKENS=/var/lib/seed/gate/tokens.json` の行が在るかを見る。
+
+[root] 登録用のコードを一つ出す（出た一行が登録用のコード。出るのはこの一度だけ。7 日、一度きり。台帳に残るのはハッシュだけ）。
+
+```bash
+sudo -u seed /opt/seed/.venv/bin/seed token add "呼び名" --scope enroll --days 7 --file /var/lib/seed/gate/tokens.json
+```
+
+管理もする人のパスキーには `--grants admin` を足す（既定は `member`）。
+
+スマートフォンのブラウザで `https://seed.aiseed.dev/login` を開き、「初めての時」に登録用のコードを打って登録する。続けて「入る」を押し、出た 8 桁をアプリの歯車の「招待コード」に 5 分のうちに打つ。
+
+[root] 出来た物を見る。
+
+```bash
+sudo -u seed /opt/seed/.venv/bin/seed passkey list --file /var/lib/seed/gate/passkeys.json
+```
+
+```bash
+sudo -u seed /opt/seed/.venv/bin/seed token list --file /var/lib/seed/gate/tokens.json
+```
+
+パスキーの一覧に呼び名が一行、token の一覧に、登録用のコードの行（取り消した。登録に使った）と、パスキーで出した行が並ぶ。誰が何をしたかの記録には `passkey.register`、`passkey.login`、`passkey.claim` の三行が足される（kagi の机の画面の「人の出入り」の操作の記録で見る）。
+
+端末をなくした人、外す人（パスキーと、そのパスキーで出した token の両方が次の要求から効かなくなる）:
+
+```bash
+sudo -u seed /opt/seed/.venv/bin/seed passkey revoke "呼び名" --file /var/lib/seed/gate/passkeys.json --tokens /var/lib/seed/gate/tokens.json
+```
+
+パスキーに移った人の招待コードは、`sudoedit /etc/seed/invites.toml` でその行を消す。行が残っている間は、その人は招待コードでも入れる。招待コードを数字 8 桁だけの物にしない（アプリが受け取りコードと取り違える）。
+
 ## 3. 作る人（dev）の作業（更新のたび）
 
 - 更新: `cd /opt/seed && git pull --ff-only && .venv/bin/pip install -q -e ".[server,lookup]"` → root が `sudo systemctl restart seed`。restart の時に `site/`（入口、使い方の頁 `manual.html`、記録の頁）が書き直される。依存（`pyproject.toml` の extras）が変わった時は pip install が要る（11-08 夜の `markdown` もそう）。`deploy/` の unit を変えたときは 0-5 の `install` と `daemon-reload` も。Caddyfile を変えたときは `/etc/caddy/Caddyfile` の seed のブロックを手で置き換えて 0-7 の `validate` と `reload`。

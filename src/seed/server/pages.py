@@ -103,18 +103,25 @@ def _e(x) -> str:
 
 
 GO = (("動画", VIDEO), ("GitHub", SOURCE), ("使い方", "/manual"), ("Discord", DISCORD))
+LOGIN = ("入る", "/login")  # パスキーの用意がある時だけ並べる（設計書 §5.22）
 
 
-def _go() -> str:
-    """行き先の並び（動画、GitHub、使い方、Discord）。"""
-    return '<nav class="go">' + "".join(f'<a href="{_e(u)}">{_e(t)}</a>' for t, u in GO) + "</nav>"
+def _links(login: bool = False) -> tuple[tuple[str, str], ...]:
+    return (*GO, LOGIN) if login else GO
 
 
-def page_html(title: str, body: str, description: str = LEAD, head: str = "") -> str:
+def _go(login: bool = False) -> str:
+    """行き先の並び（動画、GitHub、使い方、Discord。パスキーの用意があれば「入る」）。"""
+    return '<nav class="go">' + "".join(f'<a href="{_e(u)}">{_e(t)}</a>' for t, u in _links(login)) + "</nav>"
+
+
+def page_html(title: str, body: str, description: str = LEAD, head: str = "", login: bool = False) -> str:
     """頁の外枠。頭（題と行き先）と足は全部の頁で同じ。入口は head に自分の頭を渡す。"""
-    head = head or f'<header class="site"><p class="brand"><a href="/">{_e(TITLE)}</a></p>{_go()}</header>'
+    head = (
+        head or f'<header class="site"><p class="brand"><a href="/">{_e(TITLE)}</a></p>{_go(login)}</header>'
+    )
     foot = " · ".join(
-        [f'<a href="/">{_e(TITLE)}</a>'] + [f'<a href="{_e(u)}">{_e(t)}</a>' for t, u in GO[1:]]
+        [f'<a href="/">{_e(TITLE)}</a>'] + [f'<a href="{_e(u)}">{_e(t)}</a>' for t, u in _links(login)[1:]]
     )
     return f"""<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -162,7 +169,7 @@ def ready(settings: Settings) -> tuple[bool, bool]:
     return claude, bool(settings.plantnet_key or identify.key_from_env())
 
 
-def entry_html(idx: dict, claude: bool = True, plantnet: bool = True) -> str:
+def entry_html(idx: dict, claude: bool = True, plantnet: bool = True, login: bool = False) -> str:
     """入口（設計書 §6）。一行、何をする物か、約束、テスター募集、Discord、公開された記録の一覧。
 
     claude、plantnet は鍵の有無。無い物があれば、頭に「準備中です」の一行を出す。
@@ -192,7 +199,7 @@ def entry_html(idx: dict, claude: bool = True, plantnet: bool = True) -> str:
     )
     head = f"""<header class="site"><h1>{_e(TITLE)}</h1>
 <p class="lead">{_e(LEAD)}</p>
-{_go()}</header>"""
+{_go(login)}</header>"""
     photo = f"""<figure class="hero"><img src="/static/field.jpg" alt="{_e(PHOTO_ALT)}" width="720" height="960">
 <figcaption>{_e(PHOTO_ALT)}</figcaption></figure>"""
     body = f"""{notice}{photo}
@@ -212,7 +219,7 @@ python -m venv .venv
 <h2>公開された記録 {int(total.get("records", 0))} 件 · 繋がり {int(total.get("connections", 0))} 件</h2>
 {listing}
 <p class="muted"><small><a href="/index.json">index.json</a></small></p>"""
-    return page_html(TITLE, body, head=head)
+    return page_html(TITLE, body, head=head, login=login)
 
 
 def _line_html(line: R.Line) -> str:
@@ -245,7 +252,7 @@ def showable(pub: R.Public) -> bool:
     return not pub.check() and not R.fine_coords(pub.render())
 
 
-def record_html(pub: R.Public, connections: int) -> str:
+def record_html(pub: R.Public, connections: int, login: bool = False) -> str:
     """公開された記録の閲覧（設計書 §7.1）。一言はアプリから。"""
     rows = [("場所", pub.place), ("公開した日", pub.since)]
     if pub.coord and len(pub.coord) == 2:
@@ -267,11 +274,114 @@ def record_html(pub: R.Public, connections: int) -> str:
 <p>seed のアプリで「ほかの人の畑を見たい」と話すと、この畑へ一言を送れます。あなたの呼び名と一緒に、持ち主に届きます。
 招待コードは <a href="{_e(DISCORD)}">Discord「AI と一緒に自給農」</a>でお渡しします。</p>
 <p class="muted"><small><a href="/public/{_e(pub.id)}.md">公開ファイル（Markdown）</a></small></p>"""
-    return page_html(f"{pub.name} — seed", body, description=pub.word or LEAD)
+    return page_html(f"{pub.name} — seed", body, description=pub.word or LEAD, login=login)
 
 
 def not_found_html() -> str:
     return page_html("seed", '<h1>見つかりません</h1><p><a href="/">入口へ戻る</a></p>')
+
+
+LOGIN_CSS = """
+button.go{font:inherit;font-weight:700;padding:.6rem 1.4rem;border:1px solid var(--accent);border-radius:999px;
+background:var(--accent);color:var(--bg);cursor:pointer}
+button.go:disabled{opacity:.5;cursor:default}
+label.code{display:block;margin:0 0 .4rem}
+input.code{font:inherit;font-size:1.1rem;width:100%;max-width:20rem;padding:.45rem .7rem;border:1px solid var(--line);
+border-radius:.4rem;background:var(--card);color:var(--fg)}
+p.pickup{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:2.6rem;font-weight:700;
+letter-spacing:.12em;margin:.5rem 0;line-height:1.3}
+.say:empty{display:none}
+"""
+
+# 頁の中の script（外の物は読まない。呼ぶのは同じオリジンの /api/passkey/ だけ）。
+# 端末の答えは base64url の JSON にして送る（py_webauthn が読む形）。登録用のコードは URL にも保存にも置かず、使ったら欄を空にする
+LOGIN_JS = """
+(function(){
+"use strict";
+function $(id){return document.getElementById(id);}
+function enc(buf){var a=new Uint8Array(buf),s="";for(var i=0;i<a.length;i++){s+=String.fromCharCode(a[i]);}
+return btoa(s).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");}
+function dec(t){t=String(t).replace(/-/g,"+").replace(/_/g,"/");while(t.length%4){t+="=";}
+var s=atob(t),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++){a[i]=s.charCodeAt(i);}return a.buffer;}
+function say(el,text){el.textContent=text||"";}
+function words(r){var d=r.body&&r.body.detail;if(Array.isArray(d)&&d.length){return String(d[0]);}
+if(typeof d==="string"&&d){return d;}return "うまくいきませんでした。少し待ってから、もう一度押してください。";}
+async function post(path,body,code){var h={"content-type":"application/json"};if(code){h["x-seed-invite"]=code;}
+var r=await fetch(path,{method:"POST",headers:h,body:JSON.stringify(body||{}),cache:"no-store",credentials:"same-origin"});
+var j={};try{j=await r.json();}catch(e){}return {ok:r.ok,body:j};}
+function cancelled(e){return e&&(e.name==="NotAllowedError"||e.name==="AbortError");}
+var CANCEL="途中でやめました。もう一度押すと、やり直せます。";
+if(!window.PublicKeyCredential||!navigator.credentials){$("nokey").hidden=false;$("go").disabled=true;$("reg").disabled=true;return;}
+$("go").addEventListener("click",async function(){
+var msg=$("say-go");say(msg,"");$("got").hidden=true;this.disabled=true;
+try{
+var o=await post("/api/passkey/login/options");if(!o.ok){say(msg,words(o));return;}
+var pk=o.body.options;pk.challenge=dec(pk.challenge);
+(pk.allowCredentials||[]).forEach(function(c){c.id=dec(c.id);});
+var c=await navigator.credentials.get({publicKey:pk});
+var r=c.response;
+var ans={id:c.id,rawId:enc(c.rawId),type:c.type,response:{clientDataJSON:enc(r.clientDataJSON),
+authenticatorData:enc(r.authenticatorData),signature:enc(r.signature),userHandle:r.userHandle?enc(r.userHandle):null},
+clientExtensionResults:c.getClientExtensionResults?c.getClientExtensionResults():{}};
+var v=await post("/api/passkey/login/verify",{state:o.body.state,credential:ans});
+if(!v.ok){say(msg,words(v));return;}
+var d=String(v.body.code||"");$("code").textContent=d.slice(0,4)+" "+d.slice(4);$("got").hidden=false;
+}catch(e){say(msg,cancelled(e)?CANCEL:"パスキーを使えませんでした。もう一度押してください。");}
+finally{this.disabled=false;}
+});
+$("reg").addEventListener("click",async function(){
+var msg=$("say-reg"),field=$("enrol"),code=field.value.trim();say(msg,"");
+if(!code){say(msg,"登録用のコードを入れてください。");return;}
+this.disabled=true;
+try{
+var o=await post("/api/passkey/register/options",{},code);if(!o.ok){say(msg,words(o));return;}
+var pk=o.body.options;pk.challenge=dec(pk.challenge);pk.user.id=dec(pk.user.id);
+(pk.excludeCredentials||[]).forEach(function(c){c.id=dec(c.id);});
+var c=await navigator.credentials.create({publicKey:pk});
+var r=c.response;
+var ans={id:c.id,rawId:enc(c.rawId),type:c.type,response:{clientDataJSON:enc(r.clientDataJSON),
+attestationObject:enc(r.attestationObject),transports:r.getTransports?r.getTransports():[]},
+clientExtensionResults:c.getClientExtensionResults?c.getClientExtensionResults():{}};
+if(c.authenticatorAttachment){ans.authenticatorAttachment=c.authenticatorAttachment;}
+var v=await post("/api/passkey/register/verify",{state:o.body.state,credential:ans},code);
+if(!v.ok){say(msg,words(v));return;}
+field.value="";
+say(msg,"パスキーを登録しました。次からは、上の「パスキーで入る」を押すだけで入れます。");
+}catch(e){say(msg,cancelled(e)?CANCEL:"パスキーを作れませんでした。もう一度押してください。");}
+finally{code="";this.disabled=false;}
+});
+})();
+"""
+
+
+def login_html(ready: bool = True) -> str:
+    """パスキーで入る頁（設計書 §5.22）。入る（受け取りコードを出す）と、初めての時（登録用のコードでパスキーを作る）。
+
+    ready が False なら「準備中です」の一行だけ。script は頁の中に書く（今の CSP のまま動く）。
+    """
+    if not ready:
+        body = '<h1>入る</h1>\n<p class="notice">パスキーは準備中です。</p>'
+        return page_html("入る — seed", body, description="seed にパスキーで入る頁です。")
+    body = f"""<style>{LOGIN_CSS}</style>
+<h1>入る</h1>
+<p>アプリに入るための数字を、ここで受け取ります。</p>
+<p class="notice" id="nokey" hidden>このブラウザーではパスキーを使えません。新しいブラウザーで開いてください。</p>
+<h2>入る</h2>
+<p>ボタンを押すと、スマートフォンや PC が、指紋や顔、PIN で本人かどうかを確かめます。</p>
+<p><button class="go" id="go" type="button">パスキーで入る</button></p>
+<div id="got" hidden>
+<p class="pickup" id="code"></p>
+<p>この数字を、5 分以内にアプリの「招待コード」の欄に打ってください。</p>
+</div>
+<p class="say" id="say-go" role="status" aria-live="polite"></p>
+<h2>初めての時</h2>
+<p>渡された登録用のコードを入れて、ボタンを押してください。この端末にパスキーが作られます。</p>
+<p><label class="code" for="enrol">登録用のコード</label>
+<input class="code" id="enrol" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></p>
+<p><button class="go" id="reg" type="button">パスキーを作る</button></p>
+<p class="say" id="say-reg" role="status" aria-live="polite"></p>
+<script>{LOGIN_JS}</script>"""
+    return page_html("入る — seed", body, description="seed にパスキーで入る頁です。", login=True)
 
 
 def _github_link(m: re.Match) -> str:
@@ -282,7 +392,7 @@ def _github_link(m: re.Match) -> str:
     return f'href="{_e(url + ("#" + frag if frag else ""))}"'
 
 
-def manual_html(path: Path = MANUAL) -> str | None:
+def manual_html(path: Path = MANUAL, login: bool = False) -> str | None:
     """利用マニュアル（docs/利用マニュアル.md）の頁。markdown の包みかマニュアルが無ければ None。"""
     try:
         import markdown
@@ -311,16 +421,23 @@ def manual_html(path: Path = MANUAL) -> str | None:
         body = body[: h1_end + 5] + "\n" + toc + body[h1_end + 5 :]
     else:
         body = toc + body
-    return page_html("使い方 — seed", body, description="seed の使い方（利用マニュアル）。")
+    return page_html("使い方 — seed", body, description="seed の使い方（利用マニュアル）。", login=login)
 
 
-def _write_manual(site: Path) -> None:
-    page = manual_html()
+def _write_manual(site: Path, login: bool = False) -> None:
+    page = manual_html(MANUAL, login)
     if page is None:
         return
     (site / "manual.html").write_text(page, encoding="utf-8")
     (site / "manual").mkdir(exist_ok=True)
     (site / "manual" / "index.html").write_text(page, encoding="utf-8")
+
+
+def _write_login(site: Path, ready: bool) -> None:
+    page = login_html(ready)
+    (site / "login.html").write_text(page, encoding="utf-8")
+    (site / "login").mkdir(exist_ok=True)
+    (site / "login" / "index.html").write_text(page, encoding="utf-8")
 
 
 def _copy_static(site: Path) -> None:
@@ -334,7 +451,8 @@ def _copy_static(site: Path) -> None:
 
 def write_site(settings: Settings) -> Path:
     """静的サイトを SEED_PUBLIC_DIR/site/ に書き出す。index.html、p/<id>.html、index.json、public/<id>.md、
-    photos/<id>/<名>（photo の行が指す写真）、static/（入口の写真）、manual.html と manual/index.html（使い方）。
+    photos/<id>/<名>（photo の行が指す写真）、static/（入口の写真）、manual.html と manual/index.html（使い方）、
+    login.html と login/index.html（パスキーで入る頁。家のサーバーでは書かない）。
 
     消えた記録のページと写真も消す。.owners.json と connections/ は写さない。
     """
@@ -343,11 +461,14 @@ def write_site(settings: Settings) -> Path:
     (site / "public").mkdir(parents=True, exist_ok=True)
     idx = load_index(settings)
     claude, plantnet = ready(settings)
-    (site / "index.html").write_text(entry_html(idx, claude, plantnet), encoding="utf-8")
+    login = settings.passkey_ready()
+    (site / "index.html").write_text(entry_html(idx, claude, plantnet, login), encoding="utf-8")
     (site / "index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=1), encoding="utf-8")
     (site / "robots.txt").write_text("User-agent: *\nAllow: /\n", encoding="utf-8")
     _copy_static(site)
-    _write_manual(site)
+    _write_manual(site, login)
+    if settings.home is None:  # 家のサーバーにはパスキーの頁を置かない
+        _write_login(site, login)
     keep: set[str] = set()
     for path in sorted(settings.public_dir.glob("*.md")):
         try:
@@ -357,7 +478,7 @@ def write_site(settings: Settings) -> Path:
         if not showable(pub):
             continue
         n = index.count_connections(settings.connections_dir, pub.id)
-        (site / "p" / f"{pub.id}.html").write_text(record_html(pub, n), encoding="utf-8")
+        (site / "p" / f"{pub.id}.html").write_text(record_html(pub, n, login), encoding="utf-8")
         shutil.copyfile(path, site / "public" / path.name)
         _copy_photos(settings.public_dir / "photos" / pub.id, site / "photos" / pub.id, pub.photo_names())
         keep.add(pub.id)

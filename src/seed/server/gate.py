@@ -11,6 +11,7 @@
 - 記録は kagi の形（追記だけ、連番とハッシュの連鎖と署名。`kagi log verify` で確かめられる）。
   書くのは呼び名、した事、結果。token も招待コードも書かない。
 - 受け付けを止める印は、台帳の隣のファイル `paused`（在れば止めている。設計書 §5.10）。
+- 登録用のコード（範囲 `enroll`）と、パスキーで受け取った token（`via: passkey`）も同じ台帳に置く（設計書 §5.22）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from pathlib import Path
 
 APP = "seed"
 SCOPES = ("member", "buyer", "admin")  # admin は動かす人。member の事も全部できる
+ENROLL = "enroll"  # 登録用のコード。パスキーを一つ作るだけで、ほかの口には入れない（設計書 §5.22）
+VIA_PASSKEY = "passkey"  # パスキーで入って受け取った token の印
 ENV_TOKENS = "SEED_TOKENS"
 ENV_AUDIT = "SEED_AUDIT"
 DEFAULT_TOKENS = "~/.config/aiseed/tokens.json"
@@ -125,6 +128,13 @@ def state(entry: dict, today: dt.date | None = None) -> str:
     return "live"
 
 
+def _kind(entry: dict) -> str:
+    """同じ呼び名の決まりを見る組: passkey（パスキーで受け取った物）| enroll（登録用のコード）| hand（手で出した物）。"""
+    if entry.get("via") == VIA_PASSKEY:
+        return VIA_PASSKEY
+    return ENROLL if ENROLL in entry.get("scope", ()) else "hand"
+
+
 def add(
     path: Path,
     name: str,
@@ -133,33 +143,99 @@ def add(
     note: str = "",
     today: dt.date | None = None,
     app: str = APP,
+    grants: list[str] | None = None,
+    via: str = "",
 ) -> str:
-    """一件足し、token を返す。token はここで一度だけ出て、台帳にはハッシュだけが残る。"""
+    """一件足し、token を返す。token はここで一度だけ出て、台帳にはハッシュだけが残る。
+
+    範囲 enroll は登録用のコードで、それだけで出す。grants は登録したパスキーに付く範囲（既定 member）。
+    同じ呼び名の生きている物は一本まで。ただし、手で出した物どうし、登録用のコードどうしで見る。
+    パスキーで受け取った物（via passkey）は何本でもよい（スマートフォンと PC）。
+    """
     name = (name or "").strip()
     if not name or len(name) > 64 or any(ord(c) < 32 for c in name):
         raise GateError("呼び名が要る（64 字まで）")
-    if not scopes or any(s not in SCOPES for s in scopes):
-        raise GateError(f"範囲は {' | '.join(SCOPES)}")
+    if not scopes or any(s not in (*SCOPES, ENROLL) for s in scopes):
+        raise GateError(f"範囲は {' | '.join((*SCOPES, ENROLL))}")
+    enroll = ENROLL in scopes
+    if enroll and len(set(scopes)) > 1:
+        raise GateError(f"範囲 {ENROLL} はそれだけで出す")
+    if grants is not None and not enroll:
+        raise GateError(f"grants は範囲 {ENROLL} の時だけ")
+    if enroll:
+        grants = list(dict.fromkeys(grants or ["member"]))
+        if any(g not in SCOPES for g in grants):
+            raise GateError(f"grants は {' | '.join(SCOPES)}")
+    if via not in ("", VIA_PASSKEY):
+        raise GateError(f"via は {VIA_PASSKEY} か空")
     if not 1 <= days <= MAX_DAYS:
         raise GateError(f"期限は 1〜{MAX_DAYS} 日")
     today = today or dt.date.today()
     tokens = load(path)
-    if any(t["name"] == name and t.get("app", APP) == app and state(t, today) == "live" for t in tokens):
-        raise GateError(f"{name} の生きている token がもうある。先に取り消すか、別の呼び名で")
+    entry: dict = {
+        "name": name,
+        "app": app,
+        "scope": list(dict.fromkeys(scopes)),
+        "created": today.isoformat(),
+        "expires": (today + dt.timedelta(days=days)).isoformat(),
+        "note": note.strip(),
+    }
+    if enroll:
+        entry["grants"] = grants
+    if via:
+        entry["via"] = via
+    kind = _kind(entry)
+    if kind != VIA_PASSKEY and any(
+        t["name"] == name and t.get("app", APP) == app and _kind(t) == kind and state(t, today) == "live"
+        for t in tokens
+    ):
+        what = "登録用のコード" if kind == ENROLL else " token "
+        raise GateError(f"{name} の生きている{what}がもうある。先に取り消すか、別の呼び名で")
     code = secrets.token_urlsafe(18)
-    tokens.append(
-        {
-            "name": name,
-            "app": app,
-            "scope": list(dict.fromkeys(scopes)),
-            "sha256": code_hash(code),
-            "created": today.isoformat(),
-            "expires": (today + dt.timedelta(days=days)).isoformat(),
-            "note": note.strip(),
-        }
-    )
+    entry["sha256"] = code_hash(code)
+    tokens.append(entry)
     save(path, tokens)
     return code
+
+
+def mark_enrolled(path: Path, sha256: str, today: dt.date | None = None, app: str = APP) -> bool:
+    """登録用のコードを、使った物にする（取り消した日を書き、覚え書きに「登録に使った」）。
+
+    生きている登録用のコードが無ければ False（二度目の登録を通さないため、呼ぶ側が断る）。
+    """
+    today = today or dt.date.today()
+    tokens = load(path)
+    for t in tokens:
+        if (
+            t.get("app", APP) == app
+            and hmac.compare_digest(str(t["sha256"]), sha256)
+            and ENROLL in t["scope"]
+            and state(t, today) == "live"
+        ):
+            t["revoked"] = today.isoformat()
+            t["note"] = "　".join(x for x in (str(t.get("note", "")).strip(), "登録に使った") if x)
+            save(path, tokens)
+            return True
+    return False
+
+
+def revoke_passkey_tokens(path: Path, name: str, today: dt.date | None = None, app: str = APP) -> int:
+    """その呼び名の、パスキーで受け取った生きている token を取り消す。取り消した数（0 もある）。"""
+    today = today or dt.date.today()
+    tokens = load(path)
+    n = 0
+    for t in tokens:
+        if (
+            t["name"] == name.strip()
+            and t.get("app", APP) == app
+            and t.get("via") == VIA_PASSKEY
+            and state(t, today) == "live"
+        ):
+            t["revoked"] = today.isoformat()
+            n += 1
+    if n:
+        save(path, tokens)
+    return n
 
 
 def revoke(path: Path, name: str, today: dt.date | None = None, app: str = APP) -> int:
@@ -227,6 +303,8 @@ def rows(path: Path, today: dt.date | None = None, app: str = APP) -> list[dict]
                 "state": state(t, today),
                 "revoked": str(t.get("revoked", "")),
                 "note": str(t.get("note", "")),
+                "grants": list(t.get("grants") or []),
+                "via": str(t.get("via", "")),
             }
         )
     return out

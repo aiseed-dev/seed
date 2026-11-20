@@ -17,7 +17,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gate
+from . import gate, passkey
 from .limits import GATE_BLOCK, GATE_TRIES, GATE_WINDOW, Tries
 
 REPO_SKILL_DIR = Path(__file__).resolve().parents[3] / "skill"
@@ -96,6 +96,10 @@ class Settings:
     publish_review: bool = True
     # SEED_PENDING_DIR。預かった公開の置き場。無ければ public/ の隣の pending/（Caddy が配る site/ の外）
     pending_path: Path | None = None
+    # SEED_PASSKEYS。パスキーのファイル（設計書 §5.22）。無ければ台帳の隣の passkeys.json
+    passkeys_path: Path | None = None
+    # SEED_PASSKEY_DAYS。パスキーで入って受け取る token の期限（日）
+    passkey_days: int = 30
     _book: InviteBook = field(init=False, repr=False, compare=False)
     _tokens: gate.TokenBook = field(init=False, repr=False, compare=False)
     journal: gate.Journal = field(init=False, repr=False, compare=False)
@@ -152,6 +156,10 @@ class Settings:
             pending_path=Path(d).expanduser()
             if (d := os.environ.get("SEED_PENDING_DIR", "").strip())
             else None,
+            passkeys_path=Path(k).expanduser()
+            if (k := os.environ.get(passkey.ENV_PASSKEYS, "").strip())
+            else None,
+            passkey_days=_int("SEED_PASSKEY_DAYS", 30),
         )
 
     @property
@@ -163,6 +171,23 @@ class Settings:
         """受け付けを止めているか。要求ごとに見る（ファイルなので、再起動しても残る）。"""
         p = self.pause_path
         return p is not None and p.exists()
+
+    @property
+    def passkey_file(self) -> Path | None:
+        """パスキーのファイル。SEED_PASSKEYS か、台帳の隣の passkeys.json。台帳の置き場も無ければ None。"""
+        return self.passkeys_path or passkey.passkeys_path(tokens=self.tokens_path, env={})
+
+    def passkey_ready(self) -> bool:
+        """パスキーの口が使えるか（/health の passkey）。家のサーバーでは使わない。
+
+        要るのは SEED_PUBLIC_URL（名と元）、台帳の置き場、webauthn の部品。
+        """
+        return (
+            self.home is None
+            and self.tokens_path is not None
+            and passkey.site(self.public_url) is not None
+            and passkey.available()
+        )
 
     @property
     def site_dir(self) -> Path:

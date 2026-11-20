@@ -528,11 +528,26 @@ async def find_home(app: App) -> None:
 
 async def take_invite(app: App, code: str) -> None:
     """招待コードを保存する。その一行はやり取りに残さない。まだ読めていない観察があれば読む。"""
+    from seed.app import settings_form
+
+    family = bool(app.state.get("invite_digits"))  # 家のサーバーの 6 桁を待っていた
     app.state["await_invite"] = False
     app.state.pop("invite_digits", None)
-    app.settings.invite = "".join(code.split())
+    typed = "".join(code.split())
+    line = app.t("talk_invite_set")
+    if not family and settings_form.wants_claim(app, "", typed):
+        kind, got = await asyncio.to_thread(settings_form.claim_pickup, app, "", typed)
+        if kind == "error":  # 何も保存しない。もう一度打てる
+            app.state["await_invite"] = True
+            say_error(app, got, server=app.settings.server)
+            app.refresh()
+            return
+        if kind == "ok":
+            typed = got["token"]
+            line = settings_form.pickup_line(app, got)
+    app.settings.invite = typed
     app.settings.save()
-    say(app, app.t("talk_invite_set"))
+    say(app, line)
     name = last_name(app)
     if name is None:
         return

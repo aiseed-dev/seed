@@ -109,12 +109,20 @@ class Client:
                 word = _error_word(r)
                 if word == "paused":  # 動かす人が受け付けを止めている（設計書 §5.10）
                     raise ClientError("server_paused", "the server is not accepting requests now", None, 503)
+                if word == "passkey_unavailable":  # パスキーの口が準備中（設計書 §5.22）
+                    raise ClientError(
+                        "passkey_unavailable", "passkeys are not ready on the server", None, 503
+                    )
                 if word in _NOT_READY:  # サーバーに鍵が無い口。準備中（設計書 §5.1）
                     raise ClientError(_NOT_READY[word], "not ready yet on the server", None, 503)
                 if word == "talk_closed":  # 話す口を閉じている（設計書 §7.6）
                     raise ClientError("server_no_talk", "the server does not talk now", None, 503)
                 raise ClientError("server_busy", "the server is not reading now", detail, 503)
             if r.status_code in (401, 403):
+                if _error_word(r) == "claim_rejected":  # 受け取りコードが違う、古い、使い済み（設計書 §5.22）
+                    raise ClientError(
+                        "claim_rejected", "the pickup code was not accepted", None, r.status_code
+                    )
                 if "invite_required" in (r.text or ""):
                     raise ClientError("server_invite", "an invite code is needed", detail, r.status_code)
                 raise ClientError(
@@ -300,6 +308,18 @@ class Client:
         )
         return str(self._json(r).get("path") or "")
 
+    def claim(self, code: str) -> dict:
+        """受け取りコード（数字 8 桁）を token と替える（POST /api/passkey/claim。設計書 §5.22）。
+
+        コードは本文の JSON だけに入れる（番地には入れない）。{token, name, scopes, expires} を返す。
+        """
+        data = self._json(
+            self._call("POST", "/api/passkey/claim", json={"code": "".join(code.split()).replace("-", "")})
+        )
+        if not isinstance(data.get("token"), str) or not data["token"]:
+            raise ClientError("server_bad_answer", "the server's answer could not be read")
+        return data
+
     def health(self) -> dict:
         """/health。"""
         return self._json(self._call("GET", "/health", timeout=HEALTH_TIMEOUT))
@@ -314,6 +334,12 @@ class Client:
     def public(self, public_id: str) -> str:
         """公開ファイルそのまま。"""
         return self._call("GET", f"/public/{public_id}.md").text
+
+
+def is_pickup(code: str) -> bool:
+    """受け取りコード（パスキーで入った後に頁が出す、数字 8 桁）か。空白とハイフンは除いて見る。"""
+    c = "".join(code.split()).replace("-", "")
+    return len(c) == 8 and c.isascii() and c.isdigit()
 
 
 def is_home(server_url: str, transport: httpx.BaseTransport | None = None) -> bool:

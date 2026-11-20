@@ -15,6 +15,7 @@ import flet as ft
 
 from seed import client, local
 from seed.app import capture, pc_rows, theme
+from seed.app.strings import error_text
 
 if TYPE_CHECKING:
     from .main import App
@@ -36,6 +37,35 @@ def check(url: str, invite: str, key: str) -> list[str]:
     if key and (any(c.isspace() for c in key) or not KEY_MIN <= len(key) <= KEY_MAX):
         bad.append("talk_key_bad_shape")
     return bad
+
+
+def wants_claim(app: App, url: str, code: str) -> bool:
+    """この招待コードの欄の値は、パスキーの受け取りコードとして替えに行く物か（家のサーバーの 6 桁を待つ間は違う）。"""
+    if not client.is_pickup(code) or app.state.get("invite_digits"):
+        return False
+    target = url.strip().rstrip("/") or app.settings.server
+    return not client.known_home(target)
+
+
+def claim_pickup(app: App, url: str, code: str) -> tuple[str, dict | Exception | None]:
+    """受け取りコードを替える（網に出る。UI の外で呼ぶ）。
+
+    ("ok", 答え) / ("keep", None)＝サーバーにパスキーが無いので、打った値を今まで通り招待コードにする /
+    ("error", 例外)＝何も保存しない。
+    """
+    server = url.strip().rstrip("/") or app.settings.server
+    try:
+        with client.Client(server, "", app.lang) as c:
+            return "ok", c.claim(code)
+    except client.ClientError as e:
+        if e.word in ("server_not_found", "passkey_unavailable"):
+            return "keep", None
+        return "error", e
+
+
+def pickup_line(app: App, got: dict) -> str:
+    """入れた時の一文（呼び名と期限。token は出さない）。"""
+    return app.t("pickup_in", name=str(got.get("name") or ""), expires=str(got.get("expires") or ""))
 
 
 def apply(app: App, url: str, invite: str, key: str, read: str | None) -> None:
@@ -127,11 +157,30 @@ def open_form(app: App) -> None:
     def close(e=None) -> None:
         app.page.pop_dialog()
 
+    async def save_claim(typed: str, url_v: str, key_v: str, read_v: str | None) -> None:
+        kind, got = await asyncio.to_thread(claim_pickup, app, url_v, typed)
+        if kind == "error":
+            status.value = error_text(got, app.lang, server=url_v or app.settings.server)
+            app.page.update()
+            return
+        apply(app, url_v, got["token"] if kind == "ok" else typed, key_v, read_v)
+        key.value = ""
+        close()
+        app.toast(pickup_line(app, got) if kind == "ok" else t("form_saved"))
+        app.refresh()
+
     def save(e) -> None:
         bad = check(url.value or "", invite.value or "", key.value or "")
         if bad:
             status.value = "\n".join(t(b) for b in bad)
             app.page.update()
+            return
+        if wants_claim(app, url.value or "", invite.value or ""):
+            typed, url_v, key_v, read_v = invite.value or "", url.value or "", key.value or "", read.value
+            invite.value = ""  # 値を部品に残さない（鍵は、替えが通ってから消す）
+            status.value = t("form_claiming")
+            app.page.update()
+            app.page.run_task(save_claim, typed, url_v, key_v, read_v)
             return
         apply(app, url.value or "", invite.value or "", key.value or "", read.value)
         invite.value = key.value = ""  # 値を部品に残さない

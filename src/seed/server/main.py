@@ -29,7 +29,7 @@ from .. import lookup as L
 from .. import prompts as PR
 from .. import records as R
 from . import connect as C
-from . import gate, pages
+from . import gate, login, pages
 from . import home as H
 from . import publish as P
 from . import read as RD
@@ -146,7 +146,7 @@ def _html(text: str, status: int = 200) -> HTMLResponse:
 DENIED = {
     "missing": "招待コードが要る（Discord で渡す）",
     "unknown": "招待コードが要る（Discord で渡す）",
-    "expired": "この招待コードは期限が切れた。渡した人に新しい物を頼む",
+    "expired": "この招待コードは期限が切れた。パスキーで入った人は /login で入り直し、ほかの人は渡した人に新しい物を頼む",
     "revoked": "この招待コードは取り消された",
     "scope": "この招待コードでは、ここは使えない",
 }
@@ -272,6 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "remaining": limits.remaining(),
             "audit": settings.journal.state,  # on | off | error（誰が何をしたかの記録。設計書 §5.9）
             "paused": settings.paused(),  # 受け付けを止めているか（設計書 §5.10）
+            "passkey": settings.passkey_ready(),  # パスキーの口と /login が使えるか（設計書 §5.22）
         }
         if home is not None:
             out["home"] = True  # 家のサーバー（設計書 §5.13）。アプリは写真を縮めずに送る
@@ -1077,12 +1078,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def entry():
         idx = await run_in_threadpool(pages.load_index, settings)
-        return _html(pages.entry_html(idx, claude=can_read(), plantnet=bool(_plantnet())))
+        return _html(
+            pages.entry_html(
+                idx, claude=can_read(), plantnet=bool(_plantnet()), login=settings.passkey_ready()
+            )
+        )
 
     @app.api_route("/manual", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def manual():
         """使い方（開発中の確認用。本番は Caddy が site/manual.html を配る）。"""
-        page = await run_in_threadpool(pages.manual_html)
+        page = await run_in_threadpool(pages.manual_html, pages.MANUAL, settings.passkey_ready())
         return _html(page) if page else _html(pages.not_found_html(), 404)
 
     @app.get("/static/{name}")
@@ -1109,8 +1114,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not pages.showable(pub):
             return _html(pages.not_found_html(), 404)
         n = index.count_connections(settings.connections_dir, pub.id)
-        return _html(await run_in_threadpool(pages.record_html, pub, n))
+        return _html(await run_in_threadpool(pages.record_html, pub, n, settings.passkey_ready()))
 
+    login.mount(app, settings)  # パスキーの口と /login（設計書 §5.22）
     return app
 
 

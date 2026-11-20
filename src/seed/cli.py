@@ -518,17 +518,31 @@ def cmd_token(st: Settings, args) -> int:
 
     台帳に残るのはハッシュだけ。token は add の時に一度だけ出るので、その場で相手に渡す。
     台帳の場所は --file、無ければ SEED_TOKENS、無ければ ~/.config/aiseed/tokens.json。
+    範囲 enroll は登録用のコード（設計書 §5.22）。受け取った人が /login でパスキーを一つ作る。
     """
     from .server import gate
 
     path = gate.tokens_path(getattr(args, "file", None))
     try:
         if args.what == "add":
-            code = gate.add(path, args.name, [args.scope], args.days, args.note or "")
-            _err(
-                f"{path}: {args.name} に出した（範囲 {args.scope}、{args.days} 日）。台帳に残るのはハッシュだけ。"
-            )
-            _err("下の一行が token。出るのはこの一度だけ。その人にだけ渡す:")
+            enroll = args.scope == gate.ENROLL
+            days = args.days or (7 if enroll else 90)
+            grants = [args.grants] if enroll and args.grants else None
+            if args.grants and not enroll:
+                raise gate.GateError("--grants は --scope enroll の時だけ")
+            code = gate.add(path, args.name, [args.scope], days, args.note or "", grants=grants)
+            if enroll:
+                _err(
+                    f"{path}: {args.name} に登録用のコードを出した（パスキーに付く範囲 {(grants or ['member'])[0]}、"
+                    f"{days} 日、一度きり）。台帳に残るのはハッシュだけ。"
+                )
+                _err("その人は頁 /login の「初めての時」にこのコードを入れて、パスキーを作る。")
+                _err("下の一行が登録用のコード。出るのはこの一度だけ。その人にだけ渡す:")
+            else:
+                _err(
+                    f"{path}: {args.name} に出した（範囲 {args.scope}、{days} 日）。台帳に残るのはハッシュだけ。"
+                )
+                _err("下の一行が token。出るのはこの一度だけ。その人にだけ渡す:")
             _out(code)
         elif args.what == "revoke":
             n = gate.revoke(path, args.name)
@@ -540,9 +554,11 @@ def cmd_token(st: Settings, args) -> int:
             for r in rows:
                 tail = f"、取り消し {r['revoked']}" if r["revoked"] else ""
                 note = f"　{r['note']}" if r["note"] else ""
+                grants = f" → {','.join(r['grants'])}" if r["grants"] else ""
+                via = "　パスキーで出した" if r["via"] == gate.VIA_PASSKEY else ""
                 _out(
-                    f"  {r['name']}　{','.join(r['scope'])}　{words[r['state']]}"
-                    f"（{r['created']} 〜 {r['expires']}{tail}）{note}"
+                    f"  {r['name']}　{','.join(r['scope'])}{grants}　{words[r['state']]}"
+                    f"（{r['created']} 〜 {r['expires']}{tail}）{via}{note}"
                 )
     except gate.GateError as e:
         _err(f"seed token: {e}")
@@ -560,6 +576,45 @@ HOME_LIMITS = {
     "SEED_DAILY_TALKS": "1000",
     "SEED_PER_TOKEN_TALKS": "500",
 }
+
+
+def cmd_passkey(st: Settings, args) -> int:
+    """パスキーのファイル（設計書 §5.22）: 見る、取り消す。
+
+    ファイルの場所は --file、無ければ SEED_PASSKEYS、無ければ台帳の隣の passkeys.json。
+    revoke はその人のパスキーと、そのパスキーで受け取った生きている token の両方を取り消す（次の要求から効く）。
+    """
+    from .server import gate
+    from .server import passkey as pk
+
+    tokens = gate.tokens_path(getattr(args, "tokens", None))
+    path = pk.passkeys_path(getattr(args, "file", None), tokens)
+    try:
+        if args.what == "revoke":
+            n = pk.revoke(path, args.name)
+            m = gate.revoke_passkey_tokens(tokens, args.name)
+            _out(
+                f"{path}: {args.name} のパスキーを取り消した（{n} 件）。"
+                f"{tokens}: パスキーで受け取った token を取り消した（{m} 件）。サーバーでは次の要求から効かない。"
+            )
+            if not n and not m:
+                _err(f"seed passkey: {args.name} の生きているパスキーも token も無かった")
+                return 1
+        else:
+            rows = pk.rows(path)
+            words = {"live": "生きている", "revoked": "取り消した"}
+            _out(f"{path}: {len(rows)} 件（生きている {sum(1 for r in rows if r['state'] == 'live')}）")
+            for r in rows:
+                tail = f"、取り消し {r['revoked']}" if r["revoked"] else ""
+                used = f"、最後に使った日 {r['last_used']}" if r["last_used"] else ""
+                _out(
+                    f"  {r['name']}　{','.join(r['scope'])}　{words[r['state']]}"
+                    f"（{r['created']} から{used}{tail}）　{r['id']}…"
+                )
+    except (pk.PasskeyError, gate.GateError) as e:
+        _err(f"seed passkey: {e}")
+        return 1
+    return 0
 
 
 def home_invite(project: Path) -> tuple[Path, str]:
@@ -2150,12 +2205,35 @@ def parser() -> argparse.ArgumentParser:
         if name == "add":
             t.add_argument(
                 "--scope",
-                choices=("member", "buyer", "admin"),
+                choices=("member", "buyer", "admin", "enroll"),
                 default="member",
-                help="member: 招待した人。buyer: 買い手（一言を送るだけ）",
+                help="member: 招待した人。buyer: 買い手（一言を送るだけ）。enroll: パスキーの登録用のコード（/login）",
             )
-            t.add_argument("--days", type=int, default=90, help="期限（日。既定 90）")
+            t.add_argument(
+                "--grants",
+                choices=("member", "buyer", "admin"),
+                help="--scope enroll の時、登録したパスキーに付く範囲（既定 member）",
+            )
+            t.add_argument("--days", type=int, help="期限（日。既定 90、enroll は 7）")
             t.add_argument("--note", help="覚え書き（誰に、何のために）")
+
+    pk = sub.add_parser("passkey", parents=[common], help="パスキー（/login で作った物）を見る・取り消す")
+    pks = pk.add_subparsers(dest="what", required=True)
+    for name, hlp in (
+        ("list", "パスキーの一覧（公開の鍵は出さない）"),
+        ("revoke", "その人のパスキーと、パスキーで受け取った token を取り消す"),
+    ):
+        t = pks.add_parser(name, parents=[common], help=hlp)
+        t.add_argument(
+            "--file",
+            metavar="PATH",
+            help="パスキーのファイル（無ければ SEED_PASSKEYS、台帳の隣の passkeys.json）",
+        )
+        if name == "revoke":
+            t.add_argument("name", help="呼び名")
+            t.add_argument(
+                "--tokens", metavar="PATH", help="台帳（無ければ SEED_TOKENS、~/.config/aiseed/tokens.json）"
+            )
 
     k = sub.add_parser("keep", parents=[common], help="どれだけ残すかを見る・変える")
     k.add_argument("level", nargs="?", choices=keep_mod.LEVELS)
@@ -2515,6 +2593,7 @@ COMMANDS = {
     "keep": cmd_keep,
     "invite": cmd_invite,
     "token": cmd_token,
+    "passkey": cmd_passkey,
     "prune": cmd_prune,
     "origin": cmd_origin,
     "grow": cmd_grow,

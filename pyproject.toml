@@ -22,7 +22,7 @@ app = ["flet[all]==1.1.0", "pillow", "httpx", "pillow-heif", "qrcode", "resvg-py
 origin = ["pillow", "httpx", "imageio-ffmpeg"]                                   # seed origin（地図と空中写真の動画。mp4 は imageio-ffmpeg）
 grow = ["pillow", "httpx", "resvg-py"]                                          # seed grow --draw（図を PNG にして halo で絵に。resvg は wheel だけ）
 heic = ["pillow-heif"]                                                          # HEIC だけ要るとき
-server = ["fastapi", "uvicorn[standard]", "python-multipart", "anthropic", "pillow", "httpx", "markdown>=3.5"]  # seed.aiseed.dev（markdown は /manual）
+server = ["fastapi", "uvicorn[standard]", "python-multipart", "anthropic", "pillow", "httpx", "markdown>=3.5", "webauthn>=3.0,<4"]  # seed.aiseed.dev（markdown は /manual、webauthn はパスキー）
 # 座標からの照会（seed/lookup.py。地理院、ハザードマップ、土壌図、筆ポリゴンのタイルを読む。numpy は色の面）
 lookup = ["numpy", "pillow", "httpx"]
 # 写真の覆い％（Meta の SAM 3.1。Meta の鍵がある時だけ）

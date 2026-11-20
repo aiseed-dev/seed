@@ -95,6 +95,8 @@ def test_ledger_keeps_only_the_hash(ledger):
         "state": "live",
         "revoked": "",
         "note": "直売の客",
+        "grants": [],
+        "via": "",
     }
     assert "sha256" not in row
     book = gate.TokenBook(ledger)
