@@ -87,8 +87,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "local_done": "手元の Claude（{model}）が {seconds} 秒で読みました。",
         "local_reading": "手元の Claude が写真を読んでいます。写真の数だけ時間がかかります（数分）。",
         "kind": "どこの写真か",
-        "own": "自分の畑",
-        "candidate": "自分の畑でない（候補地）",
+        "own": "自分の{place}",
+        "candidate": "自分の{place}でない（候補地）",
         "owner_warning": "候補地の観察です。所有者の名前・住所は公開しないでください（アプリは電話・メール・"
         "郵便番号の形しか止められません）。",
         "claude_steps": "1. Claude Code で {folder} を開く。\n"
@@ -235,7 +235,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "origin_wrote_frames": "静止画: {path}（{n} 枚）",
         "origin_wrote_captions": "字幕と出典: {path}",
         "origin_no_mp4": 'mp4 には pip install imageio-ffmpeg（または clone したフォルダーで pip install -e ".[origin]"）。今回は GIF にしました。',
-        "origin_private": "この動画には畑の場所が写っています。公開するかはあなたが選びます（seed publish には入りません）。",
+        "origin_private": "この動画には{place}の場所が写っています。公開するかはあなたが選びます（seed publish には入りません）。",
         "origin_nothing": "作れた場面がありません。動画は書きませんでした。",
         "origin_reason_missing": "その場所にタイルが無い（404）",
         "origin_reason_empty": "その場所のタイルが透明（資料の範囲の外）",
@@ -467,7 +467,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invoice_self_writes": "（本人が書く）",
         "invoice_yen": "円",
         "invoice_no_tax": "税の計算はしていない。消費税や所得税の扱いは本人と税理士が決める。",
-        "weather_no_coord": "畑の座標が無い。--lat と --lon を渡すか、座標の入った写真で観察を作る（place.md の center の行でもよい）",
+        "weather_no_coord": "{place}の座標が無い。--lat と --lon を渡すか、座標の入った写真で観察を作る（place.md の center の行でもよい）",
         "weather_sending": "Open-Meteo の過去データに送る座標: {lat}, {lon}（小数 2 桁）。{start}〜{end}",
         "weather_written": "{n} 日分を書いた: {paths}",
         "weather_skipped": "{n} 日は値が無いので書かなかった（過去データは数日遅れて入る）",
@@ -499,7 +499,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "checks_h_hypotheses": "土地の仮説",
         "checks_no_hypotheses": "仮説はまだありません。話すの画面で「この土地は〜ではないか」と言うか、seed hypothesis add で足します。",
         "checks_seen": "{day} の写真: {text}",
-        "checks_not_visible": "写真では見えない仮説（資料と畑の育ちで確かめる）",
+        "checks_not_visible": "写真では見えない仮説（資料と{place}の育ちで確かめる）",
         "checks_h_nouns": "覆い％を測る名詞（SAM 3.1）",
         "checks_nouns_note": "写真の何％をその句が覆ったか。違う句は次から使いません。",
         "checks_noun_wrong": "違う（{reason}）。次からは使わない",
@@ -519,6 +519,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "field_new_bad": "畑の名にできない: {name}（/ と . で始まる名は使えない）",
         "field_set": "今の畑を「{name}」にした（{project}）",
         "field_set_whole": "プロジェクト全体にした（{project}）",
+        "handbook_unknown": "手引き「{name}」は無い。ある物: {names}",
+        "handbook_same": "{path} はもう手引き「{name}」なので、何もしなかった",
+        "handbook_aside": "前の手引きは {path} に残した。戻すには、今の skill を notes に移してから、残した方の名を skill にする",
+        "handbook_need_place": "どの場所に写すかを --field で選ぶ（何も写さなかった）。場所: {names}",
+        "handbook_no_place": "場所「{name}」は無いので、写さなかった。作るには seed field new {name}",
+        "handbook_copied": "手引き「{name}」を {path} に写した",
+        "handbook_problem": "手引きの前書き（seed:）を読めなかったので、今までの読み方で読みます（{why}）",
+        "handbook_no_plan": "この手引きに計画の章はありません。",
+        "handbook_server": "この場所の手引きはサーバーに無いので、サーバーでは{default}の手引きで読みます。手元の Claude Code か自分の鍵で読むと、この場所の手引きで読みます。",
         "field_none_here": "{project} には畑（fields/ の下）がまだ無い。作るには seed field new NAME。プロジェクトの一覧を出す",
         "field_whole_mark": "（全体）",
         "field_need": "プロジェクト全体では、この命令は使えない。畑を選ぶ（seed field use NAME か --field NAME）。畑: {names}",
@@ -537,7 +546,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "ex_publish": "この観察を公開したい",
         "ex_published": "公開した物を見せて",
         "ex_others": "ほかの人の畑を見たい",
-        "ex_plants": "この畑で見つけた草を見せて",
+        "ex_plants": "この{place}で見つけた草を見せて",
         "ex_settings": "設定を見せて",
         "ex_more": "ほかに何ができますか",
         "ex_more_intro": "こういう事ができます。押すか、同じ言葉を書いて送ります。",
@@ -596,7 +605,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "weather_source": "出典",
         "weather_source_api": "Open-Meteo 天気予報 API",
         "weather_source_surface": "地表面: ECMWF IFS（Open-Meteo）",
-        "weather_calc": "計算: 畑の座標（一番新しい観察の中心）を小数 2 桁に丸めて送ります。土の図は hourly の地温（0・6・18・54 cm）と水分（五つの深さ）の七日分。今日と明日の図は hourly の気温、降水量（棒）、降水確率、湿度を、今の時から明日の終わりまで。二週間の図は daily の最高・最低気温と降水量。作業の図は daily の日照（sunshine_duration を時間に）と蒸発散 et0_fao_evapotranspiration、風 wind_speed_10m_max と突風 wind_gusts_10m_max（m/s）。予報は 16 日先まで。",
+        "weather_calc": "計算: {place}の座標（一番新しい観察の中心）を小数 2 桁に丸めて送ります。土の図は hourly の地温（0・6・18・54 cm）と水分（五つの深さ）の七日分。今日と明日の図は hourly の気温、降水量（棒）、降水確率、湿度を、今の時から明日の終わりまで。二週間の図は daily の最高・最低気温と降水量。作業の図は daily の日照（sunshine_duration を時間に）と蒸発散 et0_fao_evapotranspiration、風 wind_speed_10m_max と突風 wind_gusts_10m_max（m/s）。予報は 16 日先まで。",
         "weather_failed": "天気を取れませんでした（{detail}）。",
         "weather_fetching": "取って来ています…",
         "weather_refresh": "取り直す",
@@ -704,7 +713,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "pc_update_github": "GitHub の頁を開く",
         "pc_update_pull_failed": "入れ替えられませんでした。",
         "pc_update_pip_failed": "入れ替えましたが、部品を入れられませんでした。",
-        "talk_hello": "こんにちは。畑の写真を送ると、何が写っているかを読んで、一つ問い返し、次に撮るとよい物を言います。",
+        "talk_hello": "こんにちは。{place}の写真を送ると、何が写っているかを読んで、一つ問い返し、次に撮るとよい物を言います。",
         "talk_first_photo": "まず一枚、撮ってみます。下の左のボタンからどうぞ。",
         "talk_first_photo_pc": "この PC にはカメラが無いので、スマートフォンで撮った写真をこの PC に移して、下の左のボタンで選びます。スマートフォンだけで撮って送るなら、スマートフォンに seed を入れます（README「スマートフォンで試す」）。",
         "talk_invite_ask": "読むにはサーバーを使います。招待コード（Discord で渡します）を、下の欄に貼ってください。",
@@ -717,7 +726,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "talk_more": "続きを読む（あと {n} 行）",
         "talk_reading": "読んでいます…",
         "talk_thinking": "Claude が考えています…（数分かかる事があります）",
-        "talk_hint": "畑の事を書く・頼む",
+        "talk_hint": "{place}の事を書く・頼む",
         "talk_hint_invite": "招待コードを貼る",
         "talk_hint_server": "サーバーの URL を貼る",
         "talk_server_ask": "サーバーの URL を下の欄に一行で貼ってください（PC の seed home が出した http://… の物）。",
@@ -731,7 +740,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "talk_no_name": "名無し",
         "card_plan": "計画",
         "card_published": "公開した物",
-        "card_plants": "この畑で見つけた草",
+        "card_plants": "この{place}で見つけた草",
         "card_others": "ほかの人の畑",
         "card_settings": "設定",
         "talk_plan_here": "計画は、下の欄で Claude に頼みます（例:「来年の春の計画を立てたい」）。",
@@ -762,9 +771,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_key_put": "入れる",
         "set_key_remove": "鍵を外す",
         "set_key_remove_sure": "本当に外す",
-        "set_kind": "今見ている畑",
+        "set_kind": "今見ている{place}",
         "set_kind_to_candidate": "候補地に変える",
-        "set_kind_to_own": "自分の畑に変える",
+        "set_kind_to_own": "自分の{place}に変える",
         "set_field": "畑",
         "set_field_to": "{name} に変える",
         "set_folder": "プロジェクトフォルダー",
@@ -884,8 +893,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "local_done": "Claude on this PC ({model}) read it in {seconds} s.",
         "local_reading": "Claude on this PC is reading the photos. It takes a few minutes, more with more photos.",
         "kind": "Where the photos are from",
-        "own": "My own field",
-        "candidate": "Not my field (a candidate site)",
+        "own": "My own {place}",
+        "candidate": "Not my {place} (a candidate site)",
         "owner_warning": "This is a candidate site. Do not publish the owner's name or address (the app can only "
         "stop phone numbers, emails and postcodes).",
         "claude_steps": "1. Open {folder} in Claude Code.\n"
@@ -1027,7 +1036,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "origin_wrote_frames": "Stills: {path} ({n})",
         "origin_wrote_captions": "Captions and sources: {path}",
         "origin_no_mp4": 'For mp4, pip install imageio-ffmpeg (or, in the cloned folder, pip install -e ".[origin]"). Wrote a GIF this time.',
-        "origin_private": "This video shows where your field is. Whether to publish it is your choice (seed publish does not include it).",
+        "origin_private": "This video shows where your {place} is. Whether to publish it is your choice (seed publish does not include it).",
         "origin_nothing": "No scene could be made. No video written.",
         "origin_reason_missing": "no tile at this place (404)",
         "origin_reason_empty": "the tiles here are transparent (outside the map's coverage)",
@@ -1263,7 +1272,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invoice_self_writes": "(you write this)",
         "invoice_yen": "yen",
         "invoice_no_tax": "No tax is calculated. You and your tax adviser decide how consumption and income tax apply.",
-        "weather_no_coord": "No field coordinates. Pass --lat and --lon, or make an observation from a photo with coordinates (or a center line in place.md)",
+        "weather_no_coord": "No {place} coordinates. Pass --lat and --lon, or make an observation from a photo with coordinates (or a center line in place.md)",
         "weather_sending": "Coordinates sent to Open-Meteo historical weather: {lat}, {lon} (2 decimals). {start} to {end}",
         "weather_written": "Wrote {n} days: {paths}",
         "weather_skipped": "{n} days had no values and were not written (historical data arrives a few days late)",
@@ -1315,6 +1324,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "field_new_bad": "Not a usable field name: {name} (no / and no leading .)",
         "field_set": 'The current field is now "{name}" ({project})',
         "field_set_whole": "Now the whole project ({project})",
+        "handbook_unknown": 'No handbook "{name}". Available: {names}',
+        "handbook_same": '{path} is already the "{name}" handbook, so nothing was changed',
+        "handbook_aside": "The previous handbook was kept in {path}. To go back, move the current skill into notes, then rename the kept one to skill",
+        "handbook_need_place": "Choose the place to copy to with --field (nothing was copied). Places: {names}",
+        "handbook_no_place": 'There is no place "{name}", so nothing was copied. To make it: seed field new {name}',
+        "handbook_copied": 'Copied handbook "{name}" to {path}',
+        "handbook_problem": "Could not read the handbook's front matter (seed:), so reading the usual way ({why})",
+        "handbook_no_plan": "This handbook has no plan chapter.",
+        "handbook_server": "The server does not have this place's handbook, so the server reads it with the {default} handbook. Reading with Claude Code on this PC or with your own key uses this place's handbook.",
         "field_none_here": "{project} has no fields (under fields/) yet. To make one: seed field new NAME. Showing the project list",
         "field_whole_mark": "(whole)",
         "field_need": "This command does not work on the whole project. Choose a field (seed field use NAME or --field NAME). Fields: {names}",
@@ -1392,7 +1410,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "weather_source": "Source",
         "weather_source_api": "Open-Meteo Forecast API",
         "weather_source_surface": "surface: ECMWF IFS via Open-Meteo",
-        "weather_calc": "Method: the field's coordinates (centre of the newest observation) are rounded to 2 decimals before sending. The soil chart is the hourly soil temperature (0, 6, 18, 54 cm) and moisture (five depths) for seven days. The today-and-tomorrow chart is hourly temperature, precipitation (bars), precipitation probability and humidity, from the current hour to the end of tomorrow. The two-week chart is daily max and min temperature and precipitation. The field-work chart is daily sunshine (sunshine_duration in hours), evapotranspiration (et0_fao_evapotranspiration), and wind (wind_speed_10m_max) and gusts (wind_gusts_10m_max) in m/s. The forecast reaches 16 days ahead.",
+        "weather_calc": "Method: the {place}'s coordinates (centre of the newest observation) are rounded to 2 decimals before sending. The soil chart is the hourly soil temperature (0, 6, 18, 54 cm) and moisture (five depths) for seven days. The today-and-tomorrow chart is hourly temperature, precipitation (bars), precipitation probability and humidity, from the current hour to the end of tomorrow. The two-week chart is daily max and min temperature and precipitation. The field-work chart is daily sunshine (sunshine_duration in hours), evapotranspiration (et0_fao_evapotranspiration), and wind (wind_speed_10m_max) and gusts (wind_gusts_10m_max) in m/s. The forecast reaches 16 days ahead.",
         "weather_failed": "Could not get the weather ({detail}).",
         "weather_fetching": "Fetching…",
         "weather_refresh": "Refresh",
@@ -1500,7 +1518,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "pc_update_github": "Open the GitHub page",
         "pc_update_pull_failed": "Could not replace the files.",
         "pc_update_pip_failed": "The files were replaced, but the parts could not be installed.",
-        "talk_hello": "Hello. Send a photo of your field: I will read what is in it, ask you one question back, and say what to photograph next.",
+        "talk_hello": "Hello. Send a photo of your {place}: I will read what is in it, ask you one question back, and say what to photograph next.",
         "talk_first_photo": "Let's start with one photo. Use the button at the bottom left.",
         "talk_first_photo_pc": "This PC has no camera, so move photos taken on your smartphone to this PC and choose them with the button at the bottom left. To shoot and send from the smartphone alone, install seed on the smartphone (README, 'Try it on a smartphone').",
         "talk_invite_ask": "Reading uses the server. Paste your invite code (handed out on the Discord) into the box below.",
@@ -1513,7 +1531,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "talk_more": "Read more ({n} more lines)",
         "talk_reading": "Reading…",
         "talk_thinking": "Claude is thinking… (this can take a few minutes)",
-        "talk_hint": "Write about the field",
+        "talk_hint": "Write about the {place}",
         "talk_hint_invite": "Paste the invite code",
         "talk_hint_server": "Paste the server URL",
         "talk_server_ask": "Paste the server URL in one line below (the http://… one that seed home printed on the PC).",
@@ -1558,9 +1576,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_key_put": "Enter",
         "set_key_remove": "Remove the key",
         "set_key_remove_sure": "Really remove",
-        "set_kind": "Field you are looking at",
+        "set_kind": "{Place} you are looking at",
         "set_kind_to_candidate": "Change to a candidate site",
-        "set_kind_to_own": "Change to my own field",
+        "set_kind_to_own": "Change to my own {place}",
         "set_field": "Field",
         "set_field_to": "Change to {name}",
         "set_folder": "Project folder",
@@ -1613,8 +1631,17 @@ STRINGS: dict[str, dict[str, str]] = {
 
 
 def key_label(key: str, language: str) -> str:
-    """行の key の表示の語。ファイルには英語の key のまま書く。知らない key はそのまま。"""
-    return STRINGS.get(language, {}).get(f"key_{key}") or STRINGS["en"].get(f"key_{key}") or key
+    """行の key の表示の語。ファイルには英語の key のまま書く。
+
+    seed が名を持たない key は、今の場所の手引きの一言の最初の「。」まで（LABELS。設計書 §5.21）。それも無ければ key のまま。
+    """
+    return (
+        (language == "ja" and WRITTEN_LABELS.get(key))
+        or STRINGS.get(language, {}).get(f"key_{key}")
+        or STRINGS["en"].get(f"key_{key}")
+        or LABELS.get(key)
+        or key
+    )
 
 
 # アプリが命令と同じ関数を呼ぶ時の言い方（設計書 §5.19。cli.captured が置く）。鍵の後ろに付ける語を、先の物から試す。
@@ -1626,13 +1653,40 @@ def _lookup(word: str, language: str) -> str | None:
     return STRINGS.get(language, {}).get(word) or STRINGS["en"].get(word)
 
 
+# 観察する所の呼び名（手引きの seed.place と seed.place_en。設計書 §5.21）。文の {place} と {Place} に入る。
+# アプリと命令が今の場所の手引きから置く（set_handbook）。置かなければ自然農法の「畑」「field」
+PLACE: dict[str, str] = {"ja": "畑", "en": "field"}
+LABELS: dict[str, str] = {}  # 手引きの読みの key の名（seed が名を持たない key の分）
+
+WRITTEN_LABELS: dict[str, str] = {}  # 手引きが自分で一言を書いた key の名（日本語では seed の名より先）
+
+
+def set_handbook(hb=None) -> None:
+    """今の場所の手引き（handbook.Handbook）の呼び名と key の名を置く。None なら自然農法の物に戻す。"""
+    PLACE.update(ja=hb.place if hb else "畑", en=hb.place_en if hb else "field")
+    LABELS.clear()
+    WRITTEN_LABELS.clear()
+    if hb is not None:
+        LABELS.update({k: hb.label(k) for k in hb.keys})
+        WRITTEN_LABELS.update({k: hb.label(k) for k in hb.written})
+
+
+def _place_kw(text: str, language: str, kw: dict) -> dict:
+    if "{place}" not in text and "{Place}" not in text:
+        return kw
+    word = PLACE["ja"] if language == "ja" else PLACE["en"]
+    return {"place": word, "Place": word[:1].upper() + word[1:], **kw}
+
+
 def s(word: str, language: str, **kw) -> str:
     """画面の文。無い言語は en、en にも無ければ lang.t（見出しや判定の語）。
 
     VOICE が置かれていれば、`<word><後ろの語>` の文が在る時はそれを使う（アプリの言い方。命令の形を出さない）。
+    {place} と {Place} は、渡されなければ PLACE（今の場所の呼び名）で埋める。
     """
     text = next((t for t in (_lookup(word + v, language) for v in VOICE.get()) if t), None)
     text = text or _lookup(word, language) or lang.t(word, language)
+    kw = _place_kw(text, language, kw)
     return text.format(**kw) if kw else text
 
 

@@ -87,6 +87,12 @@ where = ["src"]
 "share/seed-farm/skill/plants/solidago-altissima" = ["skill/plants/solidago-altissima/*.md"]
 "share/seed-farm/skill/plants/solidago-altissima/figures" = ["skill/plants/solidago-altissima/figures/*"]
 "share/seed-farm/skill/plants/solidago-altissima/photos" = ["skill/plants/solidago-altissima/photos/*"]
+# ほかの場面の手引き（設計書 §5.21）。seed handbook use が <prefix>/share/seed-farm/handbooks/<名> から場所の skill/ に写す
+"share/seed-farm/handbooks/garden" = ["handbooks/garden/*.md"]
+"share/seed-farm/handbooks/tree" = ["handbooks/tree/*.md"]
+"share/seed-farm/handbooks/woodland" = ["handbooks/woodland/*.md"]
+"share/seed-farm/handbooks/walk" = ["handbooks/walk/*.md"]
+"share/seed-farm/handbooks/waterside" = ["handbooks/waterside/*.md"]
 
 [tool.ruff]
 line-length = 110

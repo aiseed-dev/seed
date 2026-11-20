@@ -27,6 +27,7 @@ from pathlib import Path
 
 import httpx
 
+from . import handbook as HB
 from . import prompts as P
 from . import records as R
 from .client import Client, ClientError
@@ -40,6 +41,7 @@ MAX_ROUNDS = 12  # 一つの頼みで Claude を呼ぶ回数の上限（道具�
 TRANSPORT: httpx.BaseTransport | None = None  # テストが差し替える（本物の網に出ない）
 OBS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{6}$")
 PLAN_NAME = "plan"
+NO_PLAN = "この手引きに計画の章はありません。"  # 手引きの seed.plan が空の時（設計書 §5.21）
 
 
 class DirectError(ClientError):
@@ -107,10 +109,13 @@ class KeyTransport:
 
     via = "key"
 
-    def __init__(self, key: str, model: str, skill_dir: Path | None, language: str) -> None:
+    def __init__(
+        self, key: str, model: str, skill_dir: Path | None, language: str, keys: tuple[str, ...] | None = None
+    ) -> None:
         self._key = key
         self.model = model
         self.system = P.talk_system(P.skill_text(skill_dir), language)
+        self.tools = tools_for(keys or R.READING_KEYS)  # 読みの key は本人の手引きの物（設計書 §5.21）
 
     def __repr__(self) -> str:  # 鍵の値を出さない
         return f"KeyTransport(model={self.model!r})"
@@ -120,7 +125,7 @@ class KeyTransport:
             "model": self.model,
             "max_tokens": P.MAX_TOKENS,
             "system": self.system,
-            "tools": P.TOOLS,
+            "tools": self.tools,
             "messages": messages,
             "output_config": {"effort": P.EFFORT},
         }
@@ -131,6 +136,17 @@ class KeyTransport:
             data.get("usage") or {},
             str(data.get("model") or self.model),
         )
+
+
+def tools_for(keys: tuple[str, ...]) -> list[dict]:
+    """道具の形。write_reading の key の一覧だけを手引きの物にする。今の key なら P.TOOLS のまま。"""
+    if tuple(keys) == R.READING_KEYS:
+        return P.TOOLS
+    old, new = " / ".join(R.READING_KEYS), " / ".join(keys)
+    return [
+        {**t, "description": t["description"].replace(old, new)} if t["name"] == "write_reading" else t
+        for t in P.TOOLS
+    ]
 
 
 class ServerTransport:
@@ -317,7 +333,7 @@ def t_write_reading(desk: Desk, inp: dict) -> str:
 
     path = desk.obs_path(inp.get("observation"))
     obs = Observation.read(path)
-    lines = _lines(inp.get("lines"), R.READING_KEYS)
+    lines = _lines(inp.get("lines"), HB.load(desk.folder).keys)
     before = list(obs.reading)
     obs.reread(lines, desk.model)
     keep_model_lines(obs, before)
@@ -334,6 +350,8 @@ def t_read_plan(desk: Desk, inp: dict) -> str:
 def t_write_plan(desk: Desk, inp: dict) -> str:
     from .cli import load_plan
 
+    if not HB.load(desk.folder).plan:
+        return NO_PLAN
     plan = load_plan(desk.settings, desk.folder)
     plan.reread(_lines(inp.get("lines"), R.PLAN_KEYS), desk.model)
     if inp.get("season"):
@@ -606,6 +624,7 @@ def read_with_key(st: Settings, folder: Folder, obs: Observation, skill_dir: Pat
 
     if not st.anthropic_key:
         raise DirectError("key_missing", "no Claude key")
+    hb = HB.load(folder)
     prev = folder.previous_observation(obs)
     record = R.render_lines([*folder.place_record(), *obs.record]) or None
     body = P.read_request(
@@ -623,6 +642,7 @@ def read_with_key(st: Settings, folder: Folder, obs: Observation, skill_dir: Pat
         time=obs.time,
         kind=obs.kind,
         field="\n".join(fieldctx.lines(folder, obs, prev)),
+        handbook=hb,
     )
     data = post(st.anthropic_key, with_fallbacks(body, st.model))
     stop = data.get("stop_reason")
@@ -636,4 +656,5 @@ def read_with_key(st: Settings, folder: Folder, obs: Observation, skill_dir: Pat
     except json.JSONDecodeError:
         raise DirectError("key_bad_answer", "the answer was not JSON") from None
     model = str(data.get("model") or st.model)
-    return Reading(P.to_lines(payload, obs.language or st.language), [], model, data.get("usage") or {})
+    lines = P.to_lines(payload, obs.language or st.language, hb.keys)
+    return Reading(lines, [], model, data.get("usage") or {})

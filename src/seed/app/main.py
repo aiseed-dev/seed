@@ -22,10 +22,11 @@ from urllib.parse import urlparse
 import flet as ft
 
 from seed import fields as fields_mod
+from seed import handbook as handbook_mod
 from seed import lang
 from seed import settings as settings_mod
 from seed.app import gallery, pc_rows, plugins, talk, theme
-from seed.app.strings import s
+from seed.app.strings import s, set_handbook
 from seed.cli import prepare
 from seed.client import Client
 from seed.records import Folder
@@ -136,6 +137,8 @@ class App:
         self.field_name: str | None = self.settings.current_field  # None はプロジェクト全体か、畑が一つ
         self.folder = self.settings.records
         prepare(self.folder, self.settings.language)  # 手引きの写しと CLAUDE.md も（もうあれば触らない）
+        self.handbook = handbook_mod.load(self.folder)  # 呼び名と読みの key（設計書 §5.21）
+        set_handbook(self.handbook)
         self.lang = self.settings.language
         self.plugins = plugins.load(self.folder)
         self._plugins_stamp = plugins.stamp(self.folder)

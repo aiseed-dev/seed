@@ -38,6 +38,7 @@ import flet as ft
 import yaml
 
 from seed import album, client, direct, land, local, loose, photos
+from seed import handbook as HB
 from seed import highlights as H
 from seed import prompts as P
 from seed.app import capture, cards, photo, theme
@@ -247,6 +248,11 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
     if via == "server" and not app.settings.invite:
         ask_invite(app)
         return False
+    hb = HB.load(app.folder)
+    if hb.problem:
+        say(app, app.t("handbook_problem", why=hb.problem))
+    if via == "server" and not hb.default:  # サーバーはサーバーの手引き（自然農法）で読む（設計書 §5.21）
+        say(app, app.t("handbook_server", default=HB.DEFAULT.place_word(app.lang)))
     try:
         if via == "local":
             await asyncio.to_thread(read_local, app.settings, app.folder, obs)
@@ -366,7 +372,8 @@ def transport(app: App, via: str):
     """Claude を呼ぶ運び方。自分の鍵は、手引き（本人のフォルダーの skill/、無ければ包みの物）を添えて。"""
     if via == "key":
         skill = app.folder.skill if (app.folder.skill / "SKILL.md").is_file() else package_skill()
-        return direct.KeyTransport(app.settings.anthropic_key, app.settings.model, skill, app.lang)
+        keys = HB.load(app.folder).keys  # 読みの key は本人の手引きの物（設計書 §5.21）
+        return direct.KeyTransport(app.settings.anthropic_key, app.settings.model, skill, app.lang, keys)
     return direct.ServerTransport(app.settings, field=app.field_name or "")
 
 

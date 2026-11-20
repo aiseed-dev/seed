@@ -22,7 +22,7 @@ from . import claude_md, highlights, lang
 from . import fields as fields_mod
 from . import keep as keep_mod
 from . import settings as settings_mod
-from .app.strings import VOICE, error_text, s
+from .app.strings import VOICE, error_text, s, set_handbook
 from .records import (
     ASKS,
     PHOTO_KEY,
@@ -1067,7 +1067,7 @@ def plan_steps(lg: str, folder: Folder, folder_label: str | None = None) -> str:
 
 
 def cmd_plan(st: Settings, args) -> int:
-    from . import local
+    from . import handbook, local
     from .client import ClientError
 
     folder, lg = st.records, st.language
@@ -1083,6 +1083,9 @@ def cmd_plan(st: Settings, args) -> int:
     how = (
         "claude_code" if args.claude_code else "local" if (args.local or local.available()) else "claude_code"
     )
+    if not handbook.load(folder).plan:  # 計画の章の無い手引き（設計書 §5.21）。Claude は呼ばない
+        _out(s("handbook_no_plan", lg))
+        how = None
     if how == "local":
         _out(s("local_reading", lg))
         try:
@@ -1153,10 +1156,13 @@ _ITEM_START_RE = re.compile(r"^(?:#{1,6} |\||\s*[-*] |\s*\d+\. )")
 
 
 def chapter_path(folder: Folder) -> Path | None:
-    """06 章の道。本人の手引き（~/seed/skill/）にあればそれ、無ければパッケージの物。"""
+    """読む章（自然農法の手引きは 06）の道。本人の手引き（~/seed/skill/）にあればそれ、無ければパッケージの物。"""
+    from . import handbook
+
+    name = handbook.load(folder).read
     for base in (folder.skill, package_skill()):
-        if base is not None and (base / CHAPTER_READ).is_file():
-            return base / CHAPTER_READ
+        if base is not None and (base / name).is_file():
+            return base / name
     return None
 
 
@@ -2040,6 +2046,59 @@ def cmd_field(st: Settings | None, args) -> int:
     return 0
 
 
+def cmd_handbook(st: Settings, args) -> int:
+    """手引きの一覧（list）と、場所の skill/ に写す（use）。設計書 §5.21。"""
+    from . import handbook
+
+    lg = st.language
+    books = handbook.available()
+    if args.act == "list":
+        for name, path in books.items():
+            _out(f"{name}\t{handbook.description(path)}")
+        hb = handbook.load(st.records)
+        if hb.problem:
+            _err(s("handbook_problem", lg, why=hb.problem))
+        return 0
+    src = books.get(args.name)
+    if src is None:
+        _err(s("handbook_unknown", lg, name=args.name, names=", ".join(books)))
+        return 1
+    # 写す先: 場所の在るプロジェクトでは名指しの場所（--field か場所のフォルダーを指す --folder）、無ければ根
+    places = st.field_names
+    if places:
+        if not st.pick:
+            _err(s("handbook_need_place", lg, names=", ".join(places)))
+            return 1
+        if st.pick not in places:
+            _err(s("handbook_no_place", lg, name=st.pick))
+            return 1
+        dest = st.field_folder(st.pick).root / "skill"
+    else:
+        dest = st.project / "skill"
+    if (dest / "SKILL.md").exists():
+        if handbook.front_name(dest) == handbook.front_name(src):
+            _out(s("handbook_same", lg, name=args.name, path=dest))
+            return 0
+        keep = dest.parent / "notes"  # 前の手引きの写真が「畑に入っていない写真」に出ないよう notes/ へ
+        keep.mkdir(exist_ok=True)
+        stamp = f"skill-{dt.date.today().isoformat()}-前"
+        aside = keep / stamp
+        n = 2
+        while aside.exists():
+            aside = keep / f"{stamp}-{n}"
+            n += 1
+        dest.rename(aside)
+    else:
+        aside = None
+    shutil.copytree(
+        src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"), dirs_exist_ok=True
+    )
+    _out(s("handbook_copied", lg, name=args.name, path=dest))
+    if aside is not None:
+        _out(s("handbook_aside", lg, path=aside))
+    return 0
+
+
 # ---------------------------------------------------------------- 引数
 
 
@@ -2363,6 +2422,16 @@ def parser() -> argparse.ArgumentParser:
 
     sub.add_parser("skill-path", parents=[common], help="手引き skill/ の道を出す")
 
+    hbk = sub.add_parser("handbook", parents=[common], help="場面ごとの手引き（自然農法は farm）を見る・選ぶ")
+    hbsub = hbk.add_subparsers(dest="act", required=True)
+    hbsub.add_parser("list", parents=[common], help="手引きの名と場面の一行").set_defaults(readonly=True)
+    hbu = hbsub.add_parser(
+        "use",
+        parents=[common],
+        help="手引きを場所の skill/ に写す（場所の無いプロジェクトは根）。前の手引きは notes/skill-<日>-前/ に残す",
+    )
+    hbu.add_argument("name", metavar="NAME", help="手引きの名（seed handbook list）")
+
     hy = sub.add_parser("hypothesis", parents=[common], help="土地の仮説 hypotheses.md を足す・見る")
     hysub = hy.add_subparsers(dest="act", required=True)
     hya = hysub.add_parser(
@@ -2454,6 +2523,7 @@ COMMANDS = {
     "weather": cmd_weather,
     "procedure": cmd_procedure,
     "field": cmd_field,
+    "handbook": cmd_handbook,
     "project": cmd_project,
     "import": cmd_import,
     "mcp": cmd_mcp,
@@ -2480,7 +2550,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in ("field", "project", "import", "mcp"):
         return COMMANDS[args.command](None, args)
     try:
-        args.folder, pick = fields_mod.locate(getattr(args, "field", None), getattr(args, "folder", None))
+        if args.command == "handbook" and args.act == "use":
+            # --field はこのプロジェクトの場所だけ（無い名を根やほかのプロジェクトに読み替えない。cmd_handbook が確かめる）
+            args.folder, pick = fields_mod.locate(None, getattr(args, "folder", None))
+            pick = getattr(args, "field", None) or pick
+        else:
+            args.folder, pick = fields_mod.locate(getattr(args, "field", None), getattr(args, "folder", None))
     except fields_mod.UnknownField as e:
         _err(s("project_unknown", lang.default_language(None), name=e.name, path=fields_mod.fields_path()))
         return 1
@@ -2493,6 +2568,9 @@ def main(argv: list[str] | None = None) -> int:
     quiet = args.command in ("skill-path", "marks", "origin", "grow") or readonly
     st = settings_mod.load(args.folder, create=not quiet)  # quiet は何も作らない
     st.pick = pick
+    from . import handbook
+
+    set_handbook(handbook.load(st.records))  # 文の {place} と、手引きの key の名（設計書 §5.21）
     if args.command in FIELD_ONLY and st.whole:
         _err(s("field_need", st.language, names=", ".join(st.field_names)))
         return 1
