@@ -154,6 +154,7 @@ seed は、同じ作者の三つ目です。
 
 作る時は、作者が言葉で決め、Claude（Fable）が形と確かめをし、別の Claude（Opus、Sonnet）が書きました。
 
+- [docs/初めての人へ.md](docs/初めての人へ.md) — 何から触り、どの順に読むか
 - [docs/基本計画.md](docs/基本計画.md) — 何を、なぜ
 - [docs/設計書.md](docs/設計書.md) — どういう形で
 - [docs/利用マニュアル.md](docs/利用マニュアル.md) — 使い方
