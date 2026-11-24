@@ -34,7 +34,7 @@ from . import home as H
 from . import publish as P
 from . import read as RD
 from . import talk as TK
-from .limits import PHOTO_MAX, PHOTOS_MAX, PHOTOS_TOTAL_MAX, LimitReached, Limits
+from .limits import PHOTO_MAX, PHOTOS_MAX, PHOTOS_TOTAL_MAX, LimitReached, Limits, net_of
 from .settings import Settings
 
 # 鍵が無い口の 503 の文（来た人がアプリやブラウザーで見る）。error の語（read_unavailable など）は変えない
@@ -48,6 +48,7 @@ FIELD_MAX = 16 * 1024  # center、record、place_data、previous、language、to
 BODY_MAX = PHOTOS_TOTAL_MAX + 6 * FIELD_MAX + 64 * 1024  # multipart の区切りの分の余り
 HOME_BODY_MAX = H.PHOTOS_TOTAL_MAX + 7 * FIELD_MAX + 64 * 1024  # 家のサーバー（元のままの写真）
 # 話すの要求の全体（写真は base64 で 4/3 倍。文の上限と JSON の余り）
+LOOKUP_BODY_MAX = 4 * 1024  # 照会の JSON（座標と言語だけ）
 TALK_BODY_MAX = PR.TALK_IMAGES_MAX * PR.TALK_PHOTO_MAX * 4 // 3 + PR.TALK_TOTAL_TEXT_MAX * 2 + 64 * 1024
 JPEG_MAGIC = b"\xff\xd8\xff"
 # 外の物は何も読まない。一言のフォームの小さな script だけが同じオリジンの /api/connect を呼ぶ
@@ -152,6 +153,7 @@ DENIED = {
 }
 PAUSED = "今、受け付けを止めている（サーバーを動かす人が再開するまで）"
 NO_LEDGER = "このサーバーには token の台帳が無い（SEED_TOKENS）"
+ADMIN_MAX_DAYS = 365  # 管理の画面から出す token の期限の上限（seed token は gate.MAX_DAYS まで）
 
 
 def _paused(settings: Settings) -> JSONResponse | None:
@@ -188,7 +190,7 @@ def _missed(settings: Settings, ip: str, why: str, action: str) -> None:
     if why not in MISSES or not settings.tries.fail(ip):
         return
     t = settings.tries
-    line = f"止めた: {ip} が {_minutes(t.window)} 分に {t.tries} 回間違えたので {_minutes(t.block)} 分断る"
+    line = f"止めた: {net_of(ip)} が {_minutes(t.window)} 分に {t.tries} 回間違えたので {_minutes(t.block)} 分断る"
     settings.journal.record("?", action, line)
     log.warning("門: %s", line)  # seed home は記録（SEED_AUDIT）を渡さないので、端末にも出す
 
@@ -205,6 +207,7 @@ def _invite(
     """門。招待コードか token の呼び名。入れなければ 403 の答え（設計書 §7.5、§5.9）。
 
     need は入ってよい範囲（どれか一つを持っていれば通る）。通した事も断った事も記録に一行（token は書かない）。
+    断った行は番地ごとに数で抑える（gate.Journal.deny）。
     note が False なら通した行は書かない（結果の数を後で書く口のため。断った行は書く）。
     間違えた回数はここで数え、重ねた番地は止める（429）。6 桁の家のコードだけでなく token の門の全部に効かせる:
     門はこの一か所なので分ける方が複雑で、token は長い乱数なので正しい人が 10 分に 10 回間違える事はまず無い。
@@ -213,10 +216,12 @@ def _invite(
     if (closed := _gate_closed(settings, ip)) is not None:
         return closed
     who, why = settings.who(code)
+    actor = "?"
     if who is not None and "admin" not in who.scopes and not (who.scopes & set(need)):
+        actor = _actor(who)  # 範囲の外は、分かった呼び名で書く
         who, why = None, "scope"  # admin は member の事も全部できる
     if who is None:
-        settings.journal.record("?", action, f"断った: {why}" + (f" {detail}" if detail else ""))
+        settings.journal.deny(ip, actor, action, f"断った: {why}" + (f" {detail}" if detail else ""))
         _missed(settings, ip, why, action)
         return _error(403, "invite_required", reason=why, detail=[DENIED[why]])
     if note:
@@ -511,17 +516,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         log.info("video home bytes=%d", path.stat().st_size)
         return {"path": path.relative_to(folder.root).as_posix()}
 
-    async def _talk_home(body: dict, who: str, code: str | None) -> JSONResponse | dict:
+    async def _talk_home(body: dict, who: str, code: str | None, ip: str) -> JSONResponse | dict:
         """家のサーバーの話す。最後の本人の言葉を、その畑のフォルダーで PC の Claude Code に渡す。"""
         from .. import client as CL
 
         actor = who or "?"
         text = H.last_user_text(body.get("messages"))
         if text is None:
-            settings.journal.record(actor, "talk", "断った: bad_talk")
+            settings.journal.deny(ip, actor, "talk", "断った: bad_talk")
             return _error(400, "bad_talk", detail=["本人の言葉が無い"])
         if len(text) > PR.TALK_TOTAL_TEXT_MAX:
-            settings.journal.record(actor, "talk", "断った: too_large")
+            settings.journal.deny(ip, actor, "talk", "断った: too_large")
             return _error(413, "too_large", detail=["言葉が長すぎる"])
         language = lang.normalize(str(body.get("language") or "")) or lang.FALLBACK
         st = await run_in_threadpool(H.project, home)
@@ -529,7 +534,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             limits.take_talk((code or "").strip() or "home")
         except LimitReached as e:
-            settings.journal.record(actor, "talk", f"断った: limit {e.kind}")
+            settings.journal.deny(ip, actor, "talk", f"断った: limit {e.kind}")
             return _error(429, "limit", kind=e.kind, detail=["今日はここまで"])
         settings.journal.record(actor, "talk", "通した")
         key = (who, str(folder.root))
@@ -577,21 +582,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(who, str):
             return who
         if talk_home:
-            return await _talk_home(body, who, code)
+            return await _talk_home(body, who, code, _client_ip(request))
         actor = who or "?"
+        ip = _client_ip(request)
         try:
             messages = PR.clean_messages(body.get("messages"))
         except PR.TalkTooLarge as e:
-            settings.journal.record(actor, "talk", "断った: too_large")
+            settings.journal.deny(ip, actor, "talk", "断った: too_large")
             return _error(413, "too_large", detail=[str(e)])
         except ValueError as e:
-            settings.journal.record(actor, "talk", "断った: bad_talk")
+            settings.journal.deny(ip, actor, "talk", "断った: bad_talk")
             return _error(400, "bad_talk", detail=[str(e)])
         language = lang.normalize(str(body.get("language") or "")) or lang.FALLBACK
         try:
-            limits.take_talk((code or "").strip() or f"ip:{_client_ip(request)}")
+            limits.take_talk((code or "").strip() or f"ip:{ip}")
         except LimitReached as e:
-            settings.journal.record(actor, "talk", f"断った: limit {e.kind}")
+            settings.journal.deny(ip, actor, "talk", f"断った: limit {e.kind}")
             return _error(429, "limit", kind=e.kind, detail=["今日はここまで"])
         settings.journal.record(actor, "talk", "通した")
         try:
@@ -673,11 +679,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "remaining": result.remaining,
         }
 
-    @app.get("/api/lookup")
-    async def api_lookup(
-        request: Request, lat: float, lon: float, invite: str | None = None, language: str | None = None
-    ):
-        who = _invite(settings, request, invite, "lookup")
+    async def _lookup(request: Request, code: str | None, lat: float, lon: float, language: str | None):
+        who = _invite(settings, request, code, "lookup")
         if not isinstance(who, str):
             return who
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
@@ -691,6 +694,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lg = lang.normalize(language) or lang.FALLBACK
         lines = await run_in_threadpool(L.data_lines, lat, lon, lg)
         return {"data": [{"key": x.key, "text": x.text} for x in lines]}
+
+    @app.get("/api/lookup")
+    async def api_lookup(
+        request: Request, lat: float, lon: float, invite: str | None = None, language: str | None = None
+    ):
+        """古いアプリ向け。招待コードはヘッダーが先、無ければ URL の invite（URL は記録に残りやすい）。"""
+        code = request.headers.get("x-seed-invite") or invite
+        return await _lookup(request, code, lat, lon, language)
+
+    @app.post("/api/lookup")
+    async def api_lookup_post(request: Request):
+        """招待コードはヘッダー x-seed-invite、座標は小さな JSON（{"lat","lon","language"}）で受ける。"""
+        if int(request.headers.get("content-length") or 0) > LOOKUP_BODY_MAX:
+            return _error(413, "too_large")
+        raw = bytearray()
+        try:
+            async for chunk in _counted(request.stream(), LOOKUP_BODY_MAX):
+                raw += chunk
+        except TooLarge:
+            return _error(413, "too_large")
+        try:
+            data = json.loads(bytes(raw))
+            lat, lon = data["lat"], data["lon"]
+            if isinstance(lat, bool) or isinstance(lon, bool):
+                raise TypeError
+            lat, lon = float(lat), float(lon)
+            if not (math.isfinite(lat) and math.isfinite(lon)):
+                raise ValueError
+            language = data.get("language")
+            language = language if isinstance(language, str) else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _error(400, "bad_center")
+        return await _lookup(request, request.headers.get("x-seed-invite"), lat, lon, language)
 
     @app.post("/api/publish")
     async def api_publish(request: Request):
@@ -715,7 +751,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             pub = await run_in_threadpool(P.publish, settings, body.token, body.markdown, body.photos)
         except P.PublishError as e:
-            settings.journal.record(actor, "publish", f"断った: {e.status}")
+            settings.journal.deny(_client_ip(request), actor, "publish", f"断った: {e.status}")
             return _error(e.status, "publish_rejected", detail=e.reasons)
         shots = len(pub.photo_names())
         state = "pending" if settings.publish_review else "public"
@@ -815,36 +851,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return who
         return {"tokens": await run_in_threadpool(_token_rows), "ledger": settings.tokens_path is not None}
 
+    def _admin_done(request: Request, who: str, action: str, detail: str, failed: str = "") -> None:
+        """管理の操作の一行。した後に書く（断った時は理由の短い語を付けて、断った行）。"""
+        if failed:
+            settings.journal.deny(_client_ip(request), who or "?", action, f"断った: {failed} {detail}")
+        else:
+            settings.journal.record(who or "?", action, f"通した {detail}")
+
     @app.post("/api/admin/tokens")
     async def admin_token_add(body: TokenBody, request: Request):
-        who = _admin(request, "admin.token.add", f"{body.name[:60]} {body.scope}")
+        """token を出す。記録の一行は、台帳に書けてから（断った時は断った行）。"""
+        action = "admin.token.add"
+        detail = f"{body.name[:60]} {body.scope}"
+        who = _invite(
+            settings, request, request.headers.get("x-seed-invite"), action, need=("admin",), note=False
+        )
         if not isinstance(who, str):
             return who
         if settings.tokens_path is None:
+            _admin_done(request, who, action, detail, "no_ledger")
             return _error(503, "no_ledger", detail=[NO_LEDGER])
+        if not 1 <= body.days <= ADMIN_MAX_DAYS:
+            _admin_done(request, who, action, detail, "days")
+            return _error(400, "token_rejected", detail=[f"期限は 1〜{ADMIN_MAX_DAYS} 日"])
         try:
             code = await run_in_threadpool(
                 gate.add, settings.tokens_path, body.name, [body.scope], body.days, body.note or ""
             )
         except gate.GateError as e:
+            _admin_done(request, who, action, detail, "token_rejected")
             return _error(400, "token_rejected", detail=[str(e)])
         except OSError as e:
+            _admin_done(request, who, action, detail, "ledger_unwritable")
             return _error(503, "ledger_unwritable", detail=[f"台帳に書けない ({type(e).__name__})"])
+        _admin_done(request, who, action, detail)
         return {"token": code, "name": body.name.strip(), "scope": body.scope, "days": body.days}
 
     @app.post("/api/admin/tokens/revoke")
     async def admin_token_revoke(body: RevokeBody, request: Request):
-        who = _admin(request, "admin.token.revoke", body.name[:60])
+        """token を取り消す。記録の一行は、台帳で取り消しを確かめてから（断った時は断った行）。"""
+        action = "admin.token.revoke"
+        detail = body.name[:60]
+        who = _invite(
+            settings, request, request.headers.get("x-seed-invite"), action, need=("admin",), note=False
+        )
         if not isinstance(who, str):
             return who
         if settings.tokens_path is None:
+            _admin_done(request, who, action, detail, "no_ledger")
             return _error(503, "no_ledger", detail=[NO_LEDGER])
         try:
             n = await run_in_threadpool(gate.revoke, settings.tokens_path, body.name)
         except gate.GateError as e:
+            _admin_done(request, who, action, detail, "token_rejected")
             return _error(400, "token_rejected", detail=[str(e)])
         except OSError as e:
+            _admin_done(request, who, action, detail, "ledger_unwritable")
             return _error(503, "ledger_unwritable", detail=[f"台帳に書けない ({type(e).__name__})"])
+        _admin_done(request, who, action, detail)
         return {"revoked": n}
 
     @app.post("/api/admin/tokens/revoke_all")
@@ -1041,7 +1105,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return who
         ip = _client_ip(request)
         src = body.src if body.token is not None else (who or body.src)  # 招待コードの呼び名が送り主
-        charge = None if body.token is not None else (lambda: limits.take_connect(ip))
+        gate_id = who or f"ip:{ip}"  # token の欄は送り手が選べるので、数えるのは門が通した相手
+        to = str(body.to)
+        by_ip = ip if body.token is None else None
+        charge = lambda: limits.take_connect_by(gate_id, to, by_ip)
         try:
             n = await run_in_threadpool(C.connect, settings, body.token, body.to, src, body.word, charge)
         except P.PublishError as e:

@@ -92,8 +92,8 @@ def mount(app: FastAPI, settings: Settings) -> None:
         r.headers["Retry-After"] = str(math.ceil(left))
         return r
 
-    def rejected(action: str, actor: str, reason: str, error: str = "passkey_rejected"):
-        settings.journal.record(actor or "?", action, f"断った: {reason}")
+    def rejected(ip: str, action: str, actor: str, reason: str, error: str = "passkey_rejected"):
+        settings.journal.deny(ip, actor or "?", action, f"断った: {reason}")
         words = CLAIM_REJECTED if error == "claim_rejected" else REJECTED
         return M._error(403, error, reason=reason, detail=[words.get(reason, REJECTED["verify"])])
 
@@ -117,12 +117,14 @@ def mount(app: FastAPI, settings: Settings) -> None:
         code = (request.headers.get("x-seed-invite") or "").strip()
         who, why = settings.who(code)
         entry = None
+        actor = "?"
         if who is not None:
             entry, _ = settings._tokens.find(code) if who.via == "token" else (None, "")
             if entry is None or gate.ENROLL not in entry.get("scope", ()):
+                actor = who.name or f"（{who.via}）"  # 範囲の外は、分かった呼び名で書く
                 who, why = None, "scope"
         if who is None or entry is None:
-            settings.journal.record("?", action, f"断った: {why}")
+            settings.journal.deny(ip, actor, action, f"断った: {why}")
             M._missed(settings, ip, why, action)
             return M._error(403, "invite_required", reason=why, detail=[ENROL_DENIED[why]])
         grants = [g for g in entry.get("grants") or ["member"] if g in gate.SCOPES] or ["member"]
@@ -141,7 +143,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
         try:
             keys = await run_in_threadpool(PK.load, settings.passkey_file)
         except PK.PasskeyError:
-            return rejected("passkey.register", name, "store")
+            return rejected(M._client_ip(request), "passkey.register", name, "store")
         rp_id, _origin = where()
         user = PK.user_handle(keys, name)
         options, challenge = PK.registration_options(rp_id, RP_NAME, name, user, PK.live_ids(keys, name))
@@ -184,18 +186,19 @@ def mount(app: FastAPI, settings: Settings) -> None:
         if not isinstance(got, tuple):
             return got
         name, sha, _grants = got
+        ip = M._client_ip(request)
         data = await body(request)
         if data is None:
-            return rejected(action, name, "form")
+            return rejected(ip, action, name, "form")
         taken = pending.take(str(data.get("state") or ""), "register")
         if taken is None or taken[1].get("enrol") != sha or taken[1].get("name") != name:
-            return rejected(action, name, "state")
+            return rejected(ip, action, name, "state")
         challenge, extra = taken
         rp_id, origin = where()
         try:
             cred = PK.verify_registration(data.get("credential"), challenge, rp_id, origin)
         except PK.Rejected as e:
-            return rejected(action, name, e.reason)
+            return rejected(ip, action, name, e.reason)
         try:
             why = await run_in_threadpool(
                 finish_register, name, sha, list(extra["grants"]), extra["user"], cred
@@ -203,7 +206,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
         except (PK.PasskeyError, gate.GateError, OSError):
             why = "store"
         if why:
-            return rejected(action, name, why)
+            return rejected(ip, action, name, why)
         settings.journal.record(name, action, "通した")
         return {"name": name, "scopes": list(extra["grants"])}
 
@@ -230,7 +233,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
 
         def no(reason: str, actor: str = "?"):
             M._missed(settings, ip, "unknown", action)  # 入る答えの間違いも、門と同じに数える
-            return rejected(action, actor, reason)
+            return rejected(ip, action, actor, reason)
 
         data = await body(request)
         if data is None:
@@ -254,7 +257,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
         try:
             await run_in_threadpool(PK.touch, settings.passkey_file, cid, count)
         except (PK.PasskeyError, OSError):
-            return rejected(action, entry["name"], "store")
+            return rejected(ip, action, entry["name"], "store")
         code = pickups.issue(entry["name"], list(entry["scope"]), cid)
         settings.journal.record(entry["name"], action, "通した")
         return {
@@ -284,16 +287,16 @@ def mount(app: FastAPI, settings: Settings) -> None:
         got = pickups.take(str((data or {}).get("code") or ""))
         if got is None:
             M._missed(settings, ip, "unknown", action)
-            return rejected(action, "?", "unknown", "claim_rejected")
+            return rejected(ip, action, "?", "unknown", "claim_rejected")
         name, _scopes, cid = got
         entry, _why = await run_in_threadpool(book.find, cid)
         if entry is None or entry["name"] != name:
-            return rejected(action, name, "revoked", "claim_rejected")
+            return rejected(ip, action, name, "revoked", "claim_rejected")
         scopes = [s for s in entry["scope"] if s in gate.SCOPES]  # 今のパスキーの範囲で出す
         try:
             token, expires = await run_in_threadpool(mint, name, scopes)
         except (gate.GateError, OSError):
-            return rejected(action, name, "store", "claim_rejected")
+            return rejected(ip, action, name, "store", "claim_rejected")
         settings.journal.record(name, action, "通した")
         return {"token": token, "name": name, "scopes": scopes, "expires": expires}
 

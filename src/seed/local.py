@@ -185,10 +185,29 @@ def prompt(folder: Folder, obs: Observation, previous: Observation | None) -> st
     return "\n".join(lines) + "\n"
 
 
+class Command(list):
+    """claude の引数の並び。渡す文は引数に入れず、text に持って標準入力で渡す（「--」で始まる文が旗と読まれないように）。"""
+
+    text: str = ""
+
+
+def _with_text(args: list[str], text: str) -> Command:
+    cmd = Command(args)
+    cmd.text = text
+    return cmd
+
+
 def _run(cmd: list[str], cwd: Path, timeout: float, env: dict[str, str] | None = None) -> dict:
     try:
         proc = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False, env=env
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=env,
+            input=getattr(cmd, "text", ""),
         )
     except subprocess.TimeoutExpired as e:
         raise LocalError("local_failed", f"timed out after {int(timeout)} s") from e
@@ -253,10 +272,11 @@ def write_raw(
     (raw_dir / "system.md").write_text(system, encoding="utf-8")
     (raw_dir / "prompt.md").write_text(user, encoding="utf-8")
     (raw_dir / "answer.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    shown = [a if a not in (system, user) else ("<system.md>" if a == system else "<prompt.md>") for a in cmd]
+    shown = ["<system.md>" if a == system else a for a in cmd]
     meta = {
         "when": dt.datetime.now().isoformat(timespec="seconds"),
         "command": shown,
+        "stdin": "prompt.md",  # 依頼は引数でなく標準入力で渡した
         "model": list((data.get("modelUsage") or {}).keys()),
         "usage": {"cost_usd": data.get("total_cost_usd"), "duration_ms": data.get("duration_ms")},
         "skill_hash": skill_hash(folder),
@@ -325,7 +345,6 @@ def _command(
     cmd = [
         exe,
         "-p",
-        user,
         "--system-prompt",
         system,
         "--output-format",
@@ -343,7 +362,7 @@ def _command(
         cmd += ["--model", model]
     if effort:
         cmd += ["--effort", effort]
-    return cmd
+    return _with_text(cmd, user)
 
 
 def _check(data: dict) -> None:
@@ -819,7 +838,6 @@ def talk_command(
     cmd = [
         exe,
         "-p",
-        text,
         "--system-prompt",
         system,
         "--output-format",
@@ -835,7 +853,7 @@ def talk_command(
         cmd += ["--resume", session]  # 同じ会話を続ける
     if model:
         cmd += ["--model", model]
-    return [*cmd, "--allowedTools", *allowed]
+    return _with_text([*cmd, "--allowedTools", *allowed], text)
 
 
 def talk_env(folder: Folder) -> dict[str, str]:

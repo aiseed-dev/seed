@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -26,6 +27,13 @@ import secrets
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from .limits import GATE_ACTION, Denials, denied_count
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 APP = "seed"
 SCOPES = ("member", "buyer", "admin")  # admin は動かす人。member の事も全部できる
@@ -39,6 +47,8 @@ EXPIRING_DAYS = 14  # 管理の画面で「もうすぐ切れる」と数える�
 PAUSE_FILE = "paused"  # 受け付けを止めている印。台帳の隣に置く（再起動しても残る）
 
 log = logging.getLogger("seed.server")
+_held = threading.Lock()  # 置き場の鍵が使えない時の代わり（一つの process の中だけ）
+_warned: set[str] = set()  # 鍵をかけられないと書いた置き場（一つの process で一度）
 
 
 class GateError(Exception):
@@ -98,24 +108,68 @@ def load(path: Path) -> list[dict]:
     return _parse(text)
 
 
+@contextlib.contextmanager
+def _locked(path: Path):
+    """台帳を読んで書き直す間の鍵。サーバーの中の別の手とも、別の process（seed token）とも重ならない。
+
+    鍵は台帳の置き場（フォルダー）にかける（fcntl.flock）。新しいファイルを作らないので、root と
+    サーバーの利用者の間で持ち主が食い違わない。flock は開いた物ごとなので、同じ process の別の手とも重ならない。
+    flock が無い（Windows）か、フォルダーを開けない時は、process の中だけの鍵にする。
+    中で、もう一度この鍵を取らない（同じフォルダーの二つ目の flock は待ち続ける）。
+    """
+    parent = Path(path).parent
+    parent.mkdir(parents=True, exist_ok=True)
+    fd = -1
+    if fcntl is not None:
+        try:
+            fd = os.open(parent, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as e:
+            if fd >= 0:
+                os.close(fd)
+            fd = -1
+            if str(parent) not in _warned:
+                _warned.add(str(parent))
+                log.warning(
+                    "台帳の置き場に鍵をかけられない（%s, %s）。process をまたぐ鍵は効いていない",
+                    parent,
+                    type(e).__name__,
+                )
+    if fd < 0:
+        with _held:
+            yield
+        return
+    try:
+        yield
+    finally:
+        os.close(fd)  # 閉じれば flock も外れる
+
+
 def save(path: Path, tokens: list[dict]) -> None:
-    """台帳を書く。新しく作る時は 600。在る物の許可は変えない（サーバーでは root:dev 640 に人が決める）。"""
+    """台帳を書く。新しく作る時は 600。在る物の許可は変えない（サーバーでは root:dev 640 に人が決める）。
+
+    一時のファイルの名は書くたびに違う（同時に書く手が同じ名を取り合わないように）。書けなければ消す。
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     old = path.stat() if path.exists() else None
     mode = old.st_mode & 0o777 if old else 0o600
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"tokens": tokens}, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.chmod(tmp, mode)
-    if old is not None:
-        try:  # root が書き直しても、持ち主と組（サーバーが読める組）を保つ
-            os.chown(tmp, old.st_uid, old.st_gid)
-        except OSError:
-            pass
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"tokens": tokens}, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        if old is not None:
+            try:  # root が書き直しても、持ち主と組（サーバーが読める組）を保つ
+                os.chown(tmp, old.st_uid, old.st_gid)
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def state(entry: dict, today: dt.date | None = None) -> str:
@@ -171,7 +225,6 @@ def add(
     if not 1 <= days <= MAX_DAYS:
         raise GateError(f"期限は 1〜{MAX_DAYS} 日")
     today = today or dt.date.today()
-    tokens = load(path)
     entry: dict = {
         "name": name,
         "app": app,
@@ -185,16 +238,18 @@ def add(
     if via:
         entry["via"] = via
     kind = _kind(entry)
-    if kind != VIA_PASSKEY and any(
-        t["name"] == name and t.get("app", APP) == app and _kind(t) == kind and state(t, today) == "live"
-        for t in tokens
-    ):
-        what = "登録用のコード" if kind == ENROLL else " token "
-        raise GateError(f"{name} の生きている{what}がもうある。先に取り消すか、別の呼び名で")
-    code = secrets.token_urlsafe(18)
-    entry["sha256"] = code_hash(code)
-    tokens.append(entry)
-    save(path, tokens)
+    with _locked(path):
+        tokens = load(path)
+        if kind != VIA_PASSKEY and any(
+            t["name"] == name and t.get("app", APP) == app and _kind(t) == kind and state(t, today) == "live"
+            for t in tokens
+        ):
+            what = "登録用のコード" if kind == ENROLL else " token "
+            raise GateError(f"{name} の生きている{what}がもうある。先に取り消すか、別の呼び名で")
+        code = secrets.token_urlsafe(18)
+        entry["sha256"] = code_hash(code)
+        tokens.append(entry)
+        save(path, tokens)
     return code
 
 
@@ -204,66 +259,76 @@ def mark_enrolled(path: Path, sha256: str, today: dt.date | None = None, app: st
     生きている登録用のコードが無ければ False（二度目の登録を通さないため、呼ぶ側が断る）。
     """
     today = today or dt.date.today()
-    tokens = load(path)
-    for t in tokens:
-        if (
-            t.get("app", APP) == app
-            and hmac.compare_digest(str(t["sha256"]), sha256)
-            and ENROLL in t["scope"]
-            and state(t, today) == "live"
-        ):
-            t["revoked"] = today.isoformat()
-            t["note"] = "　".join(x for x in (str(t.get("note", "")).strip(), "登録に使った") if x)
-            save(path, tokens)
-            return True
+    with _locked(path):
+        tokens = load(path)
+        for t in tokens:
+            if (
+                t.get("app", APP) == app
+                and hmac.compare_digest(str(t["sha256"]), sha256)
+                and ENROLL in t["scope"]
+                and state(t, today) == "live"
+            ):
+                t["revoked"] = today.isoformat()
+                t["note"] = "　".join(x for x in (str(t.get("note", "")).strip(), "登録に使った") if x)
+                save(path, tokens)
+                return True
     return False
 
 
 def revoke_passkey_tokens(path: Path, name: str, today: dt.date | None = None, app: str = APP) -> int:
     """その呼び名の、パスキーで受け取った生きている token を取り消す。取り消した数（0 もある）。"""
     today = today or dt.date.today()
-    tokens = load(path)
-    n = 0
-    for t in tokens:
-        if (
-            t["name"] == name.strip()
-            and t.get("app", APP) == app
-            and t.get("via") == VIA_PASSKEY
-            and state(t, today) == "live"
-        ):
-            t["revoked"] = today.isoformat()
-            n += 1
-    if n:
-        save(path, tokens)
+    with _locked(path):
+        tokens = load(path)
+        n = 0
+        for t in tokens:
+            if (
+                t["name"] == name.strip()
+                and t.get("app", APP) == app
+                and t.get("via") == VIA_PASSKEY
+                and state(t, today) == "live"
+            ):
+                t["revoked"] = today.isoformat()
+                n += 1
+        if n:
+            save(path, tokens)
     return n
 
 
 def revoke(path: Path, name: str, today: dt.date | None = None, app: str = APP) -> int:
-    """その呼び名の生きている token を取り消す。行は消さず、取り消した日を書く（後から辿れるように）。"""
+    """その呼び名の生きている token を取り消す。行は消さず、取り消した日を書く（後から辿れるように）。
+
+    書いた後に読み直し、取り消した物が取り消したままかを見る。違えば GateError（取り消せたと言わない）。
+    """
     today = today or dt.date.today()
-    tokens = load(path)
-    n = 0
-    for t in tokens:
-        if t["name"] == name.strip() and t.get("app", APP) == app and state(t, today) == "live":
-            t["revoked"] = today.isoformat()
-            n += 1
-    if not n:
-        raise GateError(f"{name} の生きている token が無い")
-    save(path, tokens)
-    return n
+    with _locked(path):
+        tokens = load(path)
+        done = []
+        for t in tokens:
+            if t["name"] == name.strip() and t.get("app", APP) == app and state(t, today) == "live":
+                t["revoked"] = today.isoformat()
+                done.append(str(t["sha256"]))
+        if not done:
+            raise GateError(f"{name} の生きている token が無い")
+        save(path, tokens)
+    now = {str(t["sha256"]): t for t in load(path)}
+    if any(h not in now or not now[h].get("revoked") for h in done):
+        raise GateError(f"{name} の取り消しが台帳に残っていない。もう一度取り消す")
+    return len(done)
 
 
 def revoke_all(path: Path, keep: str, today: dt.date | None = None, app: str = APP) -> int:
     """生きている token を、呼び名 keep の物（押した本人）を残して全部取り消す。取り消した数を返す（0 もある）。"""
     today = today or dt.date.today()
-    tokens = load(path)
-    n = 0
-    for t in tokens:
-        if t.get("app", APP) == app and t["name"] != keep and state(t, today) == "live":
-            t["revoked"] = today.isoformat()
-            n += 1
-    if n:
-        save(path, tokens)
+    with _locked(path):
+        tokens = load(path)
+        n = 0
+        for t in tokens:
+            if t.get("app", APP) == app and t["name"] != keep and state(t, today) == "live":
+                t["revoked"] = today.isoformat()
+                n += 1
+        if n:
+            save(path, tokens)
     return n
 
 
@@ -357,13 +422,17 @@ class TokenBook:
 
 
 class Journal:
-    """誰が何をしたかの記録。kagi の記録の形で追記する。署名の鍵が無ければ書かない（/health に off と出る）。"""
+    """誰が何をしたかの記録。kagi の記録の形で追記する。署名の鍵が無ければ書かない（/health に off と出る）。
 
-    def __init__(self, path: Path | None, env: dict | None = None) -> None:
+    断った行は deny で書く。同じ番地から続けて断った分は、limits.Denials が一行にまとめる。
+    """
+
+    def __init__(self, path: Path | None, env: dict | None = None, denials: Denials | None = None) -> None:
         self.path = path
         self._env = env
         self.state = "off"
         self._key = None
+        self.denials = denials or Denials()
         if path is None:
             return
         try:
@@ -375,56 +444,86 @@ class Journal:
         except Exception as e:  # noqa: BLE001  記録の用意で落ちても、サーバーは立ち上げる
             log.warning("記録を始められない（%s）: %s", path, type(e).__name__)
 
-    def record(self, actor: str, action: str, detail: str) -> None:
-        if self._key is None or self.path is None:
-            return
+    def _write(self, actor: str, action: str, detail: str) -> None:
         try:
             from kagi import audit
 
             clean = [" ".join(str(x).replace("|", "/").split())[:200] for x in (actor or "?", action, detail)]
             audit.add(self.path, self._key, *clean)
+            self.state = "on"  # 書けなかった後に書ければ戻す
         except Exception as e:  # noqa: BLE001  記録に書けなくても要求は通す。書けなかった事は /health に出す
             self.state = "error"
             log.error("記録に書けない（%s）: %s", self.path, type(e).__name__)
 
+    def _flush(self, lines: list[tuple[str, str]]) -> None:
+        for actor, line in lines:
+            self._write(actor, GATE_ACTION, line)
+
+    def record(self, actor: str, action: str, detail: str) -> None:
+        if self._key is None or self.path is None:
+            return
+        self._flush(self.denials.flush())
+        self._write(actor, action, detail)
+
+    def deny(self, ip: str, actor: str, action: str, detail: str) -> None:
+        """断った一行。同じ（番地、呼び名、理由）の window 秒の中の二回目からは数えるだけ（後で一行にまとめる）。
+
+        理由は「断った: 」の後の初めの語（無ければ空）。
+        """
+        if self._key is None or self.path is None:
+            return
+        rest = detail.removeprefix("断った:").split()
+        lines, write = self.denials.take(ip, actor or "?", rest[0] if rest else "")
+        self._flush(lines)
+        if write:
+            self._write(actor, action, detail)
+
     def tail(self, limit: int = 100) -> list[dict]:
-        """記録の終わりの limit 行（新しい物が先）。管理の画面が読む。署名とハッシュは返さない。"""
+        """記録の終わりの limit 行（新しい物が先）。管理の画面が読む。署名とハッシュは返さない。
+
+        読むのは終わりの方だけ（記録が長くなっても全部は読まない）。
+        """
         if self.path is None:
             return []
+        from kagi import audit
+
         try:
-            lines = [ln for ln in self.path.read_text("utf-8").splitlines() if ln.strip()]
+            with open(self.path, "rb") as f:
+                lines = audit.last_lines(f, max(1, limit))
         except OSError:
             return []
         out = []
-        for ln in reversed(lines[-max(1, limit) :]):
+        for ln in reversed(lines):
             try:
-                r = json.loads(ln)
+                r = json.loads(ln.decode("utf-8"))
             except ValueError:
                 continue
-            out.append({k: r.get(k) for k in ("seq", "ts", "actor", "action", "detail")})
+            if isinstance(r, dict):
+                out.append({k: r.get(k) for k in ("seq", "ts", "actor", "action", "detail")})
         return out
 
     def denied_today(self, today: dt.date | None = None) -> int:
-        """今日の、断った行の数（門で断った物）。書いていなければ 0。"""
+        """今日、門で断った要求の数。まとめた行は書いてある数で数え、まだ書いていない分も足す。書いていなければ 0。"""
         if self._key is None or self.path is None:
             return 0
-        day = (today or dt.date.today()).isoformat()
+        now = dt.date.today()
+        day = (today or now).isoformat()
+        n = 0
         try:
-            lines = self.path.read_text("utf-8").splitlines()
+            with open(self.path, encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if day not in ln or "断った" not in ln:
+                        continue
+                    try:
+                        r = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and str(r.get("ts", "")).startswith(day):
+                        n += denied_count(str(r.get("detail", "")), r.get("action") == GATE_ACTION)
         except OSError:
             return 0
-        n = 0
-        for ln in lines:
-            try:
-                r = json.loads(ln)
-            except ValueError:
-                continue
-            if (
-                isinstance(r, dict)
-                and str(r.get("ts", "")).startswith(day)
-                and str(r.get("detail", "")).startswith("断った")
-            ):
-                n += 1
+        if today is None or today == now:
+            n += self.denials.pending()
         return n
 
     def verified(self) -> bool | None:

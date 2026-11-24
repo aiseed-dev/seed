@@ -9,12 +9,21 @@ seed.aiseed.dev {
 	import cf
 	root * /var/lib/seed/public/site
 
-	# 客の IP（回数の上限の IP）: deb2 の全体の設定か (cf) に Cloudflare の trusted_proxies があれば本当の IP が届く。無ければ Cloudflare の IP で数える（11-08 の後に直す。配備 §0-7 の grep で見る）
+	# 客の IP（回数の上限と、間違いを重ねた番地の止めが数える IP）。二つが揃って、本当の客の IP が uvicorn に届く:
+	# 1. deb2 の全体の設定に Cloudflare の範囲の trusted_proxies（と trusted_proxies_strict）。Caddy の {client_ip} が本当の客の IP になる
+	# 2. 下の header_up。uvicorn は X-Forwarded-For の並びの一番右を取るので、Caddy が足した並び（客, Cloudflare）のままだと
+	#    Cloudflare の IP で数える（検-005、11-24。uvicorn 0.54.0 で確かめた）。{client_ip} 一つに置き換えて渡す。
+	#    trusted_proxies が無い時の {client_ip} は繋いできた相手の IP なので、直に叩いた時も空にならない
+	# 置いた後の確かめは、配備 §0-7 の「客の IP」
 	handle /api/* {
-		reverse_proxy 127.0.0.1:8010
+		reverse_proxy 127.0.0.1:8010 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	handle /health {
-		reverse_proxy 127.0.0.1:8010
+		reverse_proxy 127.0.0.1:8010 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	# 静的な頁にも FastAPI と同じ CSP（main.py の CSP。script は無いが、置いておく）
 	header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

@@ -31,14 +31,14 @@ HEAD = "# kagi-facts 1"
 OLD_FACTS_DAYS = 7
 OLD_LISTS_DAYS = 7
 DISK_FULL = 85  # %
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")  # 機械の名、ssh の名（先頭に - を許さない）
-USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}\Z")  # 機械の名、ssh の名（先頭に - を許さない）
+USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
 # 入口の守り方。public: 誰でも（認証無しが正しい）。app: 裏のアプリが確かめる（招待コード、ログイン）。
 # gate: 前の Caddy が確かめる（basic_auth、forward_auth、Bearer の照合、mTLS）。lan: 網で絞る（remote_ip）。
 DOOR_AUTH = ("public", "app", "gate", "lan")
-PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,200}$")  # データの置き場。ssh の向こうの sh に渡すので字を絞る
-UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}$")
-FP = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,200}\Z")  # データの置き場。ssh の向こうの sh に渡すので字を絞る
+UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}\Z")
+FP = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
 KEY_TYPES = (
     "ssh-ed25519",
     "ssh-rsa",

@@ -238,13 +238,30 @@ sudo systemctl reload caddy
 
 鍵を後にして紹介の頁だけ出す時も、unit はそのまま（鍵が無くても起きる。0-5）。落ちたときに疑う所（Claude は手元に caddy が無く、目でしか見ていない）: `handle_errors` の中の `expression` と `respond` の番号の置き換え（古い Caddy）。その時は `deploy/Caddyfile` の `handle_errors { ... }` をまるごと元の `respond "見つからない（seed）" 404` だけに戻してよい。
 
-客の IP: deb2 の Caddy の全体の設定（`/etc/caddy/Caddyfile` の先頭の `{ servers { trusted_proxies ... } }`）か `(cf)` に Cloudflare の範囲が書いてあるかを見る:
+客の IP: 回数の上限と「間違いを重ねた番地を止める」（設計書 §5.13、`limits.Tries`。10 分に 10 回の間違いで、その番地を 10 分 429。管理の token も止まる）は、uvicorn に届いた客の IP で数える。Cloudflare の IP のままだと、一人の間違いで、同じ Cloudflare の番地を通る全員と管理の画面が 10 分止まる。本当の客の IP が届くには、二つが要る。
+
+1. deb2 の Caddy の全体の設定（`/etc/caddy/Caddyfile` の先頭の `{ servers { ... } }`）に、Cloudflare の範囲の `trusted_proxies static <範囲…>` と `trusted_proxies_strict`。範囲は https://www.cloudflare.com/ips/ の一覧。これで Caddy の `{client_ip}` が本当の客の IP になる。
+2. seed のブロックの `reverse_proxy` の中の `header_up X-Forwarded-For {client_ip}`（`deploy/Caddyfile` に書いてある）。uvicorn は `X-Forwarded-For` の並びの一番右を取る。Caddy は信じた相手から来た並びに相手の IP を足して渡す（客, Cloudflare）ので、1 だけでは Cloudflare の IP で数える（検-005、11-24。uvicorn 0.54.0 で、並びを作って確かめた）。
+
+在るかを見る:
 
 ```bash
-grep -n 'trusted_proxies\|client_ip_headers\|CF-Connecting-IP' /etc/caddy/Caddyfile
+grep -n 'trusted_proxies\|header_up X-Forwarded-For' /etc/caddy/Caddyfile
 ```
 
-書いてあれば本当の客の IP で回数を数える。無ければ Cloudflare の IP で数える。11-07 夜に門へ入れた「間違いを重ねた番地を止める」（設計書 §5.13、`limits.Tries`。10 分に 10 回の間違いで、その番地を 10 分 429。管理の token も止まる）は、この番地で数えるので、Cloudflare の IP のままだと、一人の間違いで同じ Cloudflare の番地を通る全員と管理の画面が 10 分止まる。だから seed を deb2 に置く前に、全体の設定に Cloudflare の範囲の `trusted_proxies` を書く（11-08 の点検で分かった。前は「直すのは 11-08 の後」としていた。Fable が 11-05 夜に `header_up X-Forwarded-For` の行を外した: 直に LAN から叩いたときに空の IP になる方が困るため）。
+置いた後の確かめ（自分の番地が 10 分止まる。スマートフォンの回線など、ふだん使わない番地から）: 違う招待コードで `/api/whoami` を 10 回叩き、ログに出る番地を見る。
+
+```bash
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -H 'x-seed-invite: chigau-code' https://seed.aiseed.dev/api/whoami; done
+```
+
+```bash
+sudo journalctl -u seed --since -5min --no-pager | grep '止めた'
+```
+
+`止めた: <番地> が …` の番地が、叩いた側の番地なら合っている。Cloudflare の範囲の番地なら、1 か 2 が欠けている。
+
+経緯: 11-05 夜に `header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}` の行を外した（直に LAN から叩くと空の IP になるため）。11-08 の点検で「全体の設定に `trusted_proxies` を書く」とした。11-24 の検査（検-005）で、それだけでは uvicorn が Cloudflare の IP を取ると分かり、`{client_ip}` の `header_up` を入れた（`trusted_proxies` が無い時の `{client_ip}` は繋いできた相手の IP なので、直に叩いても空にならない）。deb2 の実機では、まだ上の確かめを通していない。
 
 ### 0-8. Claude が外から打つ確かめ（作者が「置いた」と言ったら）
 
@@ -338,5 +355,5 @@ sudo -u seed /opt/seed/.venv/bin/seed passkey revoke "呼び名" --file /var/lib
 ## 4. 注意
 
 - `/etc/seed` は root:seed 750、`env` と `invites.toml` は root:seed 640（サービスの利用者 seed だけが読める。dev は読めない）。鍵（`/etc/credstore/seed.anthropic`、`/etc/credstore/seed.plantnet`、`/etc/seed/log-key`）は root:root 600 で、systemd の `ImportCredential=` と `LoadCredential=` がサービスにだけ渡す。鍵の値はログ、例外の文、`/health`、管理の画面に出ない（在るか無いかだけ）。`/var/lib/seed` の下は seed の物。
-- Caddy が Cloudflare の `CF-Connecting-IP` から本当の客の IP を取り、`X-Forwarded-For` で uvicorn に渡す（`deploy/Caddyfile` の `header_up`。deb2 の全体の設定に `trusted_proxies` があればそれでも）。uvicorn は 127.0.0.1 からのそれを信じる（回数の上限の IP はこれ）。
+- 客の IP は、Caddy が `{client_ip}`（全体の設定の `trusted_proxies` で決まる）を `X-Forwarded-For` に一つだけ入れて uvicorn に渡す（`deploy/Caddyfile` の `header_up`。0-7 の「客の IP」）。uvicorn は 127.0.0.1 からのそれを信じる（回数の上限と、間違いを重ねた番地の止めの IP はこれ）。
 - 静的サイト `site/` は uvicorn が公開のたびに書き出す。uvicorn が落ちていても入口と記録は見える。

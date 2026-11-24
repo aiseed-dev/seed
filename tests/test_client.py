@@ -243,4 +243,48 @@ def test_lookup_asks_the_existing_route():
 
     c = Client("http://seed.test/", "tok", "ja", invite="inv-x", transport=httpx.MockTransport(handler))
     assert c.lookup(34.05, 134.25) == [Line("soil", "褐色低地土（出典: 見本、確認日 2026-11-05）")]
-    assert seen["url"].path == "/api/lookup" and seen["url"].params["invite"] == "inv-x"
+    assert (
+        seen["url"].path == "/api/lookup" and not seen["url"].params
+    )  # 今は POST。コードも座標も URL に無い
+
+
+def test_lookup_posts_with_header_and_body():
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"data": [{"key": "soil", "text": "褐色低地土"}]})
+
+    c = Client("http://seed.test/", "tok", "ja", invite="inv-x", transport=httpx.MockTransport(handler))
+    assert c.lookup(34.05, 134.25) == [Line("soil", "褐色低地土")]
+    assert len(seen) == 1 and seen[0].method == "POST" and seen[0].url.path == "/api/lookup"
+    assert seen[0].headers["x-seed-invite"] == "inv-x" and not seen[0].url.query
+    assert json.loads(seen[0].content) == {"lat": 34.05, "lon": 134.25, "language": "ja"}
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_lookup_falls_back_to_get_on_old_server(status):
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if req.method == "POST":
+            return httpx.Response(status, json={"detail": "x"})
+        return httpx.Response(200, json={"data": [{"key": "soil", "text": "褐色低地土"}]})
+
+    c = Client("http://seed.test/", "tok", "ja", invite="inv-x", transport=httpx.MockTransport(handler))
+    assert c.lookup(34.05, 134.25) == [Line("soil", "褐色低地土")]
+    assert [r.method for r in seen] == ["POST", "GET"] and seen[1].url.params["invite"] == "inv-x"
+
+
+def test_lookup_does_not_fall_back_on_403():
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.method)
+        return httpx.Response(403, json={"error": "invite_required"})
+
+    c = Client("http://seed.test/", "tok", "ja", transport=httpx.MockTransport(handler))
+    with pytest.raises(ClientError):
+        c.lookup(1.0, 2.0)
+    assert seen == ["POST"]

@@ -21,7 +21,7 @@ ANSWER = {
 
 
 def fake_claude(tmp_path: Path, answer: dict | None = None, is_error: bool = False, result: str = "") -> Path:
-    """渡された引数を args.json に残し、--output-format json の形で答える偽の claude。"""
+    """渡された引数を args.json、標準入力の文を stdin.txt に残し、--output-format json の形で答える偽の claude。"""
     out = {
         "type": "result",
         "is_error": is_error,
@@ -36,6 +36,7 @@ def fake_claude(tmp_path: Path, answer: dict | None = None, is_error: bool = Fal
         "#!" + sys.executable + "\n"
         "import json, sys\n"
         f"open({str(tmp_path / 'args.json')!r}, 'w').write(json.dumps(sys.argv[1:], ensure_ascii=False))\n"
+        f"open({str(tmp_path / 'stdin.txt')!r}, 'w').write(sys.stdin.read())\n"
         f"print(json.dumps({json.dumps(out, ensure_ascii=False)!r} and {out!r}, ensure_ascii=False))\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -75,7 +76,8 @@ def test_read_parses_demotes_and_sorts(tmp_path, folder, monkeypatch):
     assert "--system-prompt" in args and "読み方であって" in args[args.index("--system-prompt") + 1]
     assert args[args.index("--model") + 1] == "opus"
     assert args[args.index("--tools") + 1] == "Read"
-    prompt = args[1]
+    assert args[1] == "--system-prompt"  # 文は引数に無い
+    prompt = (tmp_path / "stdin.txt").read_text()
     assert str(folder.root / "photos/2026-11-05/142107.jpg") in prompt
     assert "(142107)" in prompt and "土は固い" in prompt and "前の観察はありません" in prompt
 
@@ -160,7 +162,8 @@ def test_raw_dir_keeps_what_was_sent_and_returned(tmp_path, folder, monkeypatch)
     meta = json.loads((raw / "meta.json").read_text())
     assert meta["model"] == ["claude-opus-5-5"] and meta["photos"] == obs.photos
     assert len(meta["skill_hash"]) == 16 and meta["skill_hash"] == local.skill_hash(folder)
-    assert "<system.md>" in meta["command"] and "<prompt.md>" in meta["command"]
+    assert "<system.md>" in meta["command"] and "<prompt.md>" not in meta["command"]
+    assert meta["stdin"] == "prompt.md"
     assert json.loads((raw / "answer.json").read_text())["structured_output"] == ANSWER
     # 手引きを直すとハッシュが変わる
     (folder.skill / "SKILL.md").write_text("# 手引き\n直した。\n")
@@ -227,7 +230,8 @@ def test_plan_prompt_and_plan(tmp_path, folder, monkeypatch):
     assert "読み方であって" in system and "09 栽培計画" in system and "# 06 畑を読む" not in system
     schema = json.loads(args[args.index("--json-schema") + 1])
     assert "mix" in schema["properties"]["lines"]["items"]["properties"]["key"]["enum"]
-    assert "草が大半" in args[1]
+    assert "草が大半" in (tmp_path / "stdin.txt").read_text()
+    assert not any("草が大半" in a for a in args)
 
 
 def test_old_named_copy_gets_chapters_from_package(tmp_path, monkeypatch):
@@ -274,3 +278,32 @@ def test_talk_rules_from_home_say_the_screen_is_on_the_pc(folder):
     """家のサーバーを通った話すで足した画面は、PC のアプリにだけ出る。"""
     assert "PC のアプリの上の端" not in local.talk_rules(folder, None, "ja")
     assert "PC のアプリの上の端に印が増える" in local.talk_rules(folder, None, "ja", home=True)
+
+
+HOSTILE = ["--version", "--permission-mode bypassPermissions", "-x", "北の草はどう？"]
+
+
+@pytest.mark.parametrize("text", HOSTILE)
+def test_talk_command_keeps_text_out_of_argv(text):
+    cmd = local.talk_command("claude", text, "system", "s-1", "opus")
+    assert cmd.text == text
+    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt"
+    assert text not in cmd and not any(text in a for a in cmd)
+
+
+@pytest.mark.parametrize("text", HOSTILE)
+def test_read_command_keeps_text_out_of_argv(text):
+    cmd = local._command("claude", text, "system", {"type": "object"}, "opus", "low")
+    assert cmd.text == text
+    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt"
+    assert text not in cmd and not any(text in a for a in cmd)
+
+
+def test_talk_sends_dashed_text_on_stdin(tmp_path, folder, monkeypatch):
+    exe = fake_claude(tmp_path, None, result="はい")
+    monkeypatch.setattr(local, "available", lambda: str(exe))
+    reply, _ = local.talk(folder, "--version", "ja")
+    assert reply == "はい"
+    assert (tmp_path / "stdin.txt").read_text() == "--version"
+    args = json.loads((tmp_path / "args.json").read_text())
+    assert "--version" not in args

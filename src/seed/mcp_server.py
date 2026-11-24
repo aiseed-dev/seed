@@ -5,7 +5,7 @@ The farmer talks to their own AI (Claude Desktop, Claude Code, or another), whic
 project's records. Photos and voice recordings still come in through the app or `seed observe`.
 
     seed mcp                       # stdio, for Claude Code / Claude Desktop
-    seed mcp --http                # Streamable HTTP on the LAN, port 8552
+    seed mcp --http                # Streamable HTTP on 127.0.0.1:8552 (--host to change; no gate)
 
 Each tool is a thin call of the function the CLI and the app use, and returns Markdown, as the records are.
 Readings (observe, plan, check) run on this PC's Claude Code (claude -p).
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import ipaddress
+import re
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -61,6 +63,9 @@ def timeline(folder: Folder, since: str | None = None) -> str:
     return "\n".join(out) if len(out) > 2 else "(no observations yet)"
 
 
+_STEM_RE = re.compile(r"[0-9A-Za-z._-]+")
+
+
 def build(project: Path) -> MCPServer:
     """The server for the project folder `project` (its fields under fields/, or the project itself)."""
     project = Path(project).expanduser().resolve()
@@ -83,8 +88,15 @@ def build(project: Path) -> MCPServer:
             if not paths:
                 raise FileNotFoundError("no observations yet")
             return paths[-1]
-        path = folder.observations / f"{name.removesuffix('.md')}.md"
-        if not path.exists():
+        stem = name.removesuffix(".md")
+        path = folder.observations / f"{stem}.md"
+        # a name is a file stem, never a path: no "/", no "..", nothing that leaves observations/
+        if (
+            not _STEM_RE.fullmatch(stem)
+            or stem in (".", "..")
+            or path.resolve().parent != folder.observations.resolve()
+            or not path.exists()
+        ):
             raise FileNotFoundError(f"no observation {name!r}")
         return path
 
@@ -241,9 +253,18 @@ def build(project: Path) -> MCPServer:
     return server
 
 
-def run(project: Path, http: bool = False, port: int = PORT) -> None:
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def run(project: Path, http: bool = False, port: int = PORT, host: str = "127.0.0.1") -> None:
     server = build(project)
     if http:
-        server.run("streamable-http", host="0.0.0.0", port=port)
+        server.run("streamable-http", host=host, port=port)
     else:
         server.run("stdio")

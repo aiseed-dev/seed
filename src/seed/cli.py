@@ -1997,7 +1997,9 @@ def cmd_mcp(st: Settings | None, args) -> int:
     except ModuleNotFoundError as e:
         _err(s("need_extra", lang.default_language(None), extra="mcp", module=e.name))
         return 1
-    mcp_server.run(_field_project(args), http=args.http, port=args.port)
+    if args.http and not mcp_server.is_loopback(args.host):
+        _err(s("mcp_open_host", lang.default_language(None), host=args.host, port=args.port))
+    mcp_server.run(_field_project(args), http=args.http, port=args.port, host=args.host)
     return 0
 
 
@@ -2550,7 +2552,12 @@ def parser() -> argparse.ArgumentParser:
     )
 
     mc = sub.add_parser("mcp", parents=[common], help="本人の AI から記録を読む MCP の窓（既定は stdio）")
-    mc.add_argument("--http", action="store_true", help="家の網に Streamable HTTP で出す")
+    mc.add_argument("--http", action="store_true", help="Streamable HTTP で出す（既定はこの PC の中だけ）")
+    mc.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="--http で待ち受ける宛先（既定 127.0.0.1。門が無いので家の外へは開けない）",
+    )
     mc.add_argument("--port", type=int, default=8552, help="--http の口（既定 8552）")
 
     im = sub.add_parser(

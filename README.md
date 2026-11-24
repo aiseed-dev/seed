@@ -159,6 +159,7 @@ seed は、同じ作者の三つ目です。
 - [docs/設計書.md](docs/設計書.md) — どういう形で
 - [docs/利用マニュアル.md](docs/利用マニュアル.md) — 使い方
 - [docs/記録の形.md](docs/記録の形.md) — 記録のファイルの中身
+- [docs/運用マニュアル.md](docs/運用マニュアル.md) — サーバーを置いた後に、毎日・毎週・毎月する事
 
 Discord「AI と一緒に自給農」: https://discord.gg/Q8pwMH2uTA
 

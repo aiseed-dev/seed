@@ -27,10 +27,10 @@ PROFILES = {
     "server": "standard, ssh-server",
     "desktop": "standard, ssh-server, desktop, gnome-desktop",
 }
-_LOCALE = re.compile(r"^[A-Za-z]{2,3}_[A-Z]{2}\.UTF-8$")
-_KEYMAP = re.compile(r"^[a-z]{2,8}$")
-_ZONE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2}$")
-_MIRROR = re.compile(r"^[a-z0-9.-]+$")
+_LOCALE = re.compile(r"^[A-Za-z]{2,3}_[A-Z]{2}\.UTF-8\Z")
+_KEYMAP = re.compile(r"^[a-z]{2,8}\Z")
+_ZONE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2}\Z")
+_MIRROR = re.compile(r"^[a-z0-9.-]+\Z")
 
 
 def _sshd_conf(allow: list[str]) -> str:

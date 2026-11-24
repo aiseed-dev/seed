@@ -19,6 +19,7 @@ from seed import prompts as P
 from seed.server import gate
 from seed.server import read as RD
 from seed.server import settings as S
+from seed.server.limits import Denials
 from seed.server.main import create_app
 from seed.server.settings import Settings
 
@@ -219,8 +220,11 @@ def test_talk_journal_one_line_without_content(settings, calls, tmp_path, monkey
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     log = tmp_path / "audit" / "audit.log"
     c = TestClient(create_app(replace(settings, audit_path=log, daily_talks=1)))
+    now = [0.0]  # 同じ番地の断った行は 1 分に一行（limits.Denials）。二つ目の断りの前に 1 分進める
+    c.app.state.settings.journal.denials = Denials(clock=lambda: now[0])
     c.post("/api/talk", json=hello(invite=INVITE))
     c.post("/api/talk", json=hello(invite=INVITE))
+    now[0] = 61.0
     c.post("/api/talk", json=hello())
     recs = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
     assert [(r["actor"], r["action"], r["detail"]) for r in recs] == [

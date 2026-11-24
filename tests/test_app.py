@@ -696,7 +696,8 @@ def test_local_talk_command(seedfolder, monkeypatch):
     monkeypatch.setattr(local, "_run", fake_run)
     assert local.talk(folder, "計画を立てたい", "ja", session="s-1") == ("はい", "s-2")
     cmd = seen["cmd"]
-    assert cmd[:3] == ["/usr/bin/claude", "-p", "計画を立てたい"]
+    assert cmd[:2] == ["/usr/bin/claude", "-p"] and cmd.text == "計画を立てたい"
+    assert "計画を立てたい" not in cmd  # 文は引数に無く、標準入力で渡す（手引きの文の中には現れてよい）
     assert cmd[cmd.index("--resume") + 1] == "s-1" and "--restricted" in cmd
     allowed = cmd[cmd.index("--allowedTools") + 1 :]
     assert "Bash(seed mark *)" in allowed and "Bash(seed photos *)" in allowed

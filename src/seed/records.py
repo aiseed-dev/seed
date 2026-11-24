@@ -27,7 +27,7 @@ LINE_RE = re.compile(
     r"(?:\s+→ farmer: (?P<verdict>right|wrong)(?: \((?P<reason>.*)\))?)?$"
 )
 CONFIDENCE_RE = re.compile(r"\s*\[(?P<c>\d(?:\.\d{1,2})?)\]$")
-KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 VERDICTS = ("right", "wrong")
 EMPTY = "(none)"
 
@@ -353,7 +353,7 @@ H_RECORD = "Record"
 NEXT_HEADINGS = ("Sell", "Process", "Host or teach", "Paperwork")
 MODEL_CLAUDE_CODE = "claude-code"
 KINDS = ("own", "candidate")  # 自分の畑か、候補地（自分の畑でない場所）か
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 OBSERVATION_FRONT_KEYS = (
     "date",
     "time",
@@ -369,9 +369,9 @@ OBSERVATION_FRONT_KEYS = (
     "cover_model",
 )
 H_CHECKS = "Checks"
-CHECK_KEY_RE = re.compile(r"^h\d+$")
+CHECK_KEY_RE = re.compile(r"^h\d+\Z")
 CHECK_RESULTS = ("agrees", "disagrees", "cannot tell")
-TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}$")
+TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\Z")
 
 
 class JudgedLines:
@@ -885,7 +885,7 @@ PUBLIC_KEYS = (
     "observations",
 )
 PUBLIC_REQUIRED = ("id", "place", "since", "name", "word")
-ID_RE = re.compile(r"^[a-z0-9-]+$")
+ID_RE = re.compile(r"^[a-z0-9-]+\Z")
 WORD_MAX = 200
 # 個人情報の形。公開ファイルの文にあれば止める
 PERSONAL_RE = re.compile(r"(\d{2,4}-\d{2,4}-\d{3,4}|[\w.+-]+@[\w-]+\.[\w.]+|〒?\d{3}-\d{4})")
@@ -894,8 +894,8 @@ HTML_RE = re.compile(r"<[a-zA-Z/!][^>]*>")
 # 公開の写真（記録の形 §5）。日の見出しの下の `- photo: <公開の名>`。名は手元の道から一つに決まる:
 # photos/2026-11-02/101500.jpg ↔ 2026-11-02_101500.jpg
 PHOTO_KEY = "photo"
-PUBLIC_PHOTO_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,95}\.jpg$")
-PUBLIC_PHOTO_REL_RE = re.compile(r"^(?P<day>\d{4}-\d{2}-\d{2})_(?P<file>[0-9A-Za-z][0-9A-Za-z._-]*\.jpg)$")
+PUBLIC_PHOTO_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,95}\.jpg\Z")
+PUBLIC_PHOTO_REL_RE = re.compile(r"^(?P<day>\d{4}-\d{2}-\d{2})_(?P<file>[0-9A-Za-z][0-9A-Za-z._-]*\.jpg)\Z")
 PUBLIC_PHOTOS_PER_DAY = 3
 PUBLIC_PHOTOS_MAX = 12
 PUBLIC_PHOTO_SIDE = 1280  # 送る時と、サーバーが書き直す時の長い辺

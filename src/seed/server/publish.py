@@ -367,12 +367,15 @@ def withdraw_as_admin(settings: Settings, record_id: str) -> None:
     """動かす人の取り下げ（管理の画面）。持ち主の token を問わない。写真は消し、繋がりの記録は残す。"""
     path = public_path(settings, record_id)
     with write_lock:
-        if not path.exists():
-            raise PublishError(404, ["その id の公開は無い"])
         owners = load_owners(settings.owners_path)
-        path.unlink()
+        held = pending_path(settings, record_id)
+        back = load_owners(returned_path(settings))
+        if not (path.exists() or held.exists() or record_id in owners or record_id in back):
+            raise PublishError(404, ["その id の公開は無い"])
+        path.unlink(missing_ok=True)
         remove_photos(settings, record_id)
         _remove_pending(settings, record_id)  # 持ち主を外すので、預かりの版も残さない
+        _forget_returned(settings, record_id)
         owners.pop(record_id, None)
         save_owners(settings.owners_path, owners)
         rebuild(settings)
@@ -401,7 +404,7 @@ def withdraw(settings: Settings, token: str, record_id: str) -> None:
 # ---- 管理の画面のため（設計書 §5.10）。公開した人の名前と、寄せられた一言を見る・消す
 
 PUBLISHERS = ".publishers.json"  # id → 門で通した名前（.owners.json のハッシュは持ち主の token の物で、門の名前は引けない）
-CONNECTION_NAME_RE = re.compile(r"^[0-9a-z-]+$")
+CONNECTION_NAME_RE = re.compile(r"^[0-9a-z-]+\Z")
 
 
 def publishers_path(settings: Settings) -> Path:

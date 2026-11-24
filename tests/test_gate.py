@@ -16,6 +16,7 @@ from seed import lookup as L
 from seed.records import Line, Public
 from seed.server import gate
 from seed.server import publish as P
+from seed.server.limits import Denials
 from seed.server.main import create_app
 from seed.server.settings import Settings
 
@@ -204,16 +205,19 @@ def test_journal_records_who_did_what_without_codes(tmp_path, ledger, keyfile):
     log = tmp_path / "audit" / "audit.log"
     buyer = gate.add(ledger, "買い手", ["buyer"], 30)
     c = TestClient(create_app(make(tmp_path, ledger, log)))
+    now = [0.0]  # 同じ番地の断った行は 1 分に一行（limits.Denials）。二つ目の断りの前に 1 分進める
+    settings_of(c).journal.denials = Denials(clock=lambda: now[0])
     assert c.get("/health").json()["audit"] == "on"
     publish(c, INVITE)
     connect(c, buyer)
     publish(c, buyer)
+    now[0] = 61.0
     connect(c, "wrong-code-zzzz")
     recs = [json.loads(ln) for ln in log.read_text().splitlines()]
     assert [(r["actor"], r["action"], r["detail"]) for r in recs] == [
         ("てすと", "publish", "通した"),
         ("買い手", "connect", "2026-11-06-yoshino-ai-1"),
-        ("?", "publish", "断った: scope"),
+        ("買い手", "publish", "断った: scope"),  # 範囲の外は分かった呼び名で
         ("?", "connect", "断った: unknown 2026-11-06-yoshino-ai-1"),
     ]
     text = log.read_text()
@@ -428,7 +432,7 @@ def test_pause_closes_the_paid_and_public_doors_only(tmp_path, ledger, keyfile, 
         for x in c.get("/api/admin/audit", headers=hdr(admin)).json()["lines"]
     ]
     assert ("動かす人", "admin.pause", "通した") in acts and ("動かす人", "admin.resume", "通した") in acts
-    assert ("?", "admin.pause", "断った: scope") in acts
+    assert ("てすと", "admin.pause", "断った: scope") in acts  # 範囲の外は分かった呼び名で
     assert sum(1 for a in acts if a[1] == "admin.pause") == 2  # 通した一行と断った一行。二重には書かない
 
 
@@ -474,7 +478,7 @@ def test_revoke_all_keeps_the_pressers_token(tmp_path, ledger, keyfile):
     assert [a for a in acts if a[1] == "admin.token_revoke_all"] == [
         ("動かす人", "admin.token_revoke_all", "0 件"),
         ("動かす人", "admin.token_revoke_all", "2 件"),
-        ("?", "admin.token_revoke_all", "断った: scope"),
+        ("仲間", "admin.token_revoke_all", "断った: scope"),
     ]
     for secret in (admin, member, buyer, other):
         assert secret not in log.read_text()

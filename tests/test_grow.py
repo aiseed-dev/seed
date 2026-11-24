@@ -302,7 +302,7 @@ def test_local_path_with_fake_run(field, monkeypatch, capsys):
     monkeypatch.setattr(local, "_run", fake_run)
     assert cli.main(["grow", "--folder", str(field.root), "--scenes", "3"]) == 0
     cmd = calls["cmd"]
-    user = cmd[cmd.index("-p") + 1]
+    user = cmd.text
     assert "## Plan" in user and "ライムギかエンバク" in user and "最大 3" in user and "地名" in user
     assert "09 栽培計画" in cmd[cmd.index("--system-prompt") + 1]
     schema = json.loads(cmd[cmd.index("--json-schema") + 1])
@@ -616,7 +616,7 @@ def test_grow_check_reads_json(monkeypatch, tmp_path):
     got = local.grow_check(img, sc, tmp_path)
     assert got == [("structure", "a wooden fence"), ("other", "a sign")]
     cmd = calls["cmd"]
-    user = cmd[cmd.index("-p") + 1]
+    user = cmd.text
     assert str(img) in user and "刈った筋に二列の芽" in user and "ライムギ" in user
     assert cmd[cmd.index("--tools") + 1] == "Read"
     schema = json.loads(cmd[cmd.index("--json-schema") + 1])

@@ -14,7 +14,7 @@ from pathlib import Path
 from .records import EMPTY, HEADING_RE
 
 H_LOTS = "Lots"
-LOT_ID_RE = re.compile(r"^[a-z0-9-]+$")
+LOT_ID_RE = re.compile(r"^[a-z0-9-]+\Z")
 YEAR_RE = re.compile(r"^\d{4}$")
 SEP = " | "
 FIELDS = ("lot", "crop", "variety", "place", "year", "from", "note")

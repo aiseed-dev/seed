@@ -80,17 +80,36 @@ def _read(path: Path) -> list[str]:
     return [l for l in path.read_text("utf-8").splitlines() if l.strip()]
 
 
+def last_lines(f, n: int, chunk: int = 8192) -> list[bytes]:
+    """開いたファイル（bytes で読む物）の終わりの、空でない n 行。終わりから少しずつ読み、全部は読まない。"""
+    end = f.seek(0, os.SEEK_END)
+    pos, buf = end, b""
+    while pos > 0:
+        step = min(chunk, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step) + buf
+        parts = buf.split(b"\n")
+        whole = parts if pos == 0 else parts[1:]  # 初めの一つは行の途中かもしれない
+        lines = [l for l in whole if l.strip()]
+        if len(lines) >= n or pos == 0:
+            return lines[-n:] if n > 0 else []
+    return []
+
+
 def add(path: Path, key: Key, actor: str, action: str, detail: str, now: dt.datetime | None = None) -> int:
-    """一行足し、その seq を返す。前の行が読めなければ足さない（ValueError）。"""
+    """一行足し、その seq を返す。前の行が読めなければ足さない（ValueError）。
+
+    読むのは最後の行だけ（終わりから少しずつ）。記録が長くなっても、一行足す手間は変わらない。
+    """
     ts = (now or dt.datetime.now().astimezone()).isoformat(timespec="seconds")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as f:
+    with open(path, "a+b") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        f.seek(0)
-        lines = [l for l in f.read().splitlines() if l.strip()]
-        if lines:
+        tail = last_lines(f, 1)
+        if tail:
             try:
-                last = json.loads(lines[-1])
+                last = json.loads(tail[0].decode("utf-8"))
                 seq, prev = int(last["seq"]) + 1, str(last["hash"])
             except (ValueError, KeyError, TypeError):
                 raise ValueError("記録の最後の行が読めないので足さない。kagi log verify で見る") from None
@@ -107,8 +126,14 @@ def add(path: Path, key: Key, actor: str, action: str, detail: str, now: dt.date
             "hash": h,
             "sig": key.sign(h),
         }
+        end = f.seek(0, os.SEEK_END)
+        head = b""
+        if end:
+            f.seek(end - 1)
+            if f.read(1) != b"\n":
+                head = b"\n"  # 改行で終わっていなければ、新しい行から書く
         f.seek(0, os.SEEK_END)
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.write(head + (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
         f.flush()
         os.fsync(f.fileno())
     return seq

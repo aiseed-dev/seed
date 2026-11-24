@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import threading
@@ -23,6 +25,11 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 ENV_PASSKEYS = "SEED_PASSKEYS"
 FILE_NAME = "passkeys.json"  # SEED_PASSKEYS が無ければ台帳の隣
@@ -33,7 +40,9 @@ TIMEOUT_MS = LIFE * 1000  # 端末に渡す待ち時間
 CODE_DIGITS = 8  # 受け取りコードの桁（一億通り）
 SECRET_FIELDS = ("private_key", "challenge", "token", "code")  # 置かない欄
 
-_write = threading.Lock()  # パスキーのファイルを書く手を一つずつに
+_held = threading.Lock()  # 置き場の鍵が使えない時の代わり（一つの process の中だけ）
+_warned: set[str] = set()  # 鍵をかけられないと書いた置き場（一つの process で一度）
+log = logging.getLogger(__name__)
 
 
 class PasskeyError(Exception):
@@ -138,24 +147,67 @@ def load(path: Path) -> list[dict]:
     return _parse(text)
 
 
+@contextlib.contextmanager
+def _locked(path: Path):
+    """読んで書き直す間の鍵。サーバーの中の別の手とも、別の process（seed passkey revoke）とも重ならない。
+
+    台帳の鍵（gate._locked）と同じ形の写し（ほかの部品を import しないため）。置き場のフォルダーに
+    fcntl.flock をかけ、新しいファイルは作らない。flock が無いか、フォルダーを開けない時は process の中だけの鍵。
+    中で、もう一度この鍵を取らない（台帳の鍵とも、同じフォルダーなら重ねて取らない）。
+    """
+    parent = Path(path).parent
+    parent.mkdir(parents=True, exist_ok=True)
+    fd = -1
+    if fcntl is not None:
+        try:
+            fd = os.open(parent, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as e:
+            if fd >= 0:
+                os.close(fd)
+            fd = -1
+            if str(parent) not in _warned:
+                _warned.add(str(parent))
+                log.warning(
+                    "パスキーの置き場に鍵をかけられない（%s, %s）。process をまたぐ鍵は効いていない",
+                    parent,
+                    type(e).__name__,
+                )
+    if fd < 0:
+        with _held:
+            yield
+        return
+    try:
+        yield
+    finally:
+        os.close(fd)  # 閉じれば flock も外れる
+
+
 def save(path: Path, keys: list[dict]) -> None:
-    """書く。新しく作る時は 600。在る物の許可と持ち主は変えない（台帳と同じ書き方）。"""
+    """書く。新しく作る時は 600。在る物の許可と持ち主は変えない（台帳と同じ書き方）。
+
+    一時のファイルの名は書くたびに違う。書けなければ消す。
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     old = path.stat() if path.exists() else None
     mode = old.st_mode & 0o777 if old else 0o600
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"passkeys": keys}, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.chmod(tmp, mode)
-    if old is not None:
-        try:
-            os.chown(tmp, old.st_uid, old.st_gid)
-        except OSError:
-            pass
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"passkeys": keys}, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        if old is not None:
+            try:
+                os.chown(tmp, old.st_uid, old.st_gid)
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def live(entry: dict) -> bool:
@@ -196,7 +248,7 @@ def add(
 ) -> dict:
     """一件足す。同じ鍵の番号が在れば断る。"""
     today = today or dt.date.today()
-    with _write:
+    with _locked(path):
         keys = load(path)
         if find(keys, cred_id) is not None:
             raise PasskeyError("このパスキーはもう在る")
@@ -220,7 +272,7 @@ def add(
 def touch(path: Path, cred_id: str, sign_count: int, today: dt.date | None = None) -> None:
     """入った時に、使った回数と最後に使った日を書く。"""
     today = today or dt.date.today()
-    with _write:
+    with _locked(path):
         keys = load(path)
         k = find(keys, cred_id)
         if k is None:
@@ -231,18 +283,25 @@ def touch(path: Path, cred_id: str, sign_count: int, today: dt.date | None = Non
 
 
 def revoke(path: Path, name: str, today: dt.date | None = None) -> int:
-    """その呼び名の生きているパスキーを取り消す。行は消さず、日を書く。取り消した数（0 もある）。"""
+    """その呼び名の生きているパスキーを取り消す。行は消さず、日を書く。取り消した数（0 もある）。
+
+    書いた後に読み直し、取り消した物が取り消したままかを見る。違えば PasskeyError。
+    """
     today = today or dt.date.today()
-    with _write:
+    with _locked(path):
         keys = load(path)
-        n = 0
+        done = []
         for k in keys:
             if k["name"] == name.strip() and live(k):
                 k["revoked"] = today.isoformat()
-                n += 1
-        if n:
+                done.append(k["id"])
+        if done:
             save(path, keys)
-    return n
+    if done:
+        now = load(path)
+        if any((k := find(now, i)) is None or live(k) for i in done):
+            raise PasskeyError(f"{name} の取り消しがファイルに残っていない。もう一度取り消す")
+    return len(done)
 
 
 def rows(path: Path) -> list[dict]:

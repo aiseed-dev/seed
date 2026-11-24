@@ -569,12 +569,12 @@ def test_connect_once_a_day(settings):
     files = list((settings.public_dir / "connections" / "a-1").glob("*-b-2.md"))
     assert len(files) == 1 and files[0].read_text(encoding="utf-8").endswith("b-2 → a-1: 近くです\n")
 
-    # 公開していない人は token から作った名前で
+    # 公開していない人は token から作った名前で（門の相手は同じなので、同じ相手 a-1 ではなく b-2 へ）
     anon = LM.token_hash("n" * 32)[:8]
-    r = c.post("/api/connect", json={"token": "n" * 32, "to": "a-1", "from": anon, "word": "はじめまして"})
-    assert r.json() == {"count": 2}
+    r = c.post("/api/connect", json={"token": "n" * 32, "to": "b-2", "from": anon, "word": "はじめまして"})
+    assert r.json() == {"count": 1}
     idx = c.get("/index.json").json()
-    assert {x["id"]: x["connections"] for x in idx["records"]} == {"a-1": 2, "b-2": 0}
+    assert {x["id"]: x["connections"] for x in idx["records"]} == {"a-1": 1, "b-2": 1}
     assert idx["total"]["connections"] == 2
 
 
@@ -664,10 +664,10 @@ def test_connect_without_token_limit_per_ip(settings):
         for i in range(1, 8)
     ]
     assert codes == [200] * LM.CONNECT_PER_IP + [429] * (7 - LM.CONNECT_PER_IP)
-    # 断られた物（検査で落ちた物）は数えない。token のある送り手は IP で数えない
+    # token の欄は送り手が選べるので、token があっても同じ門の相手（ここでは同じ番地）の数に入る（tests/test_connect_limits.py）
     anon = LM.token_hash(OTHER)[:8]
     ok = c.post("/api/connect", json={"token": OTHER, "to": "r-7", "from": anon, "word": "アプリから"})
-    assert ok.status_code == 200
+    assert ok.status_code == 429
 
 
 @pytest.mark.parametrize(

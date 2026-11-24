@@ -209,11 +209,22 @@ class Client:
         )
 
     def lookup(self, lat: float, lon: float) -> list[Line]:
-        """座標から土地の資料の行（出典付きの data 行）を引く（GET /api/lookup。AI は使わない）。"""
-        params = {"lat": lat, "lon": lon, "language": self.language}
-        if self.invite:
-            params["invite"] = self.invite
-        data = self._json(self._call("GET", "/api/lookup", params=params))
+        """座標から土地の資料の行（出典付きの data 行）を引く（AI は使わない）。
+
+        招待コードと座標が URL（途中の記録）に残らないよう POST。古いサーバー（404、405）なら一度だけ GET で。
+        """
+        headers = {"x-seed-invite": self.invite} if self.invite else {}
+        body = {"lat": lat, "lon": lon, "language": self.language}
+        try:
+            r = self._call("POST", "/api/lookup", json=body, headers=headers)
+        except ClientError as e:
+            if e.status not in (404, 405):
+                raise
+            params = {"lat": lat, "lon": lon, "language": self.language}
+            if self.invite:
+                params["invite"] = self.invite
+            r = self._call("GET", "/api/lookup", params=params)
+        data = self._json(r)
         return [
             Line(str(x["key"]), str(x["text"]))
             for x in data.get("data") or []

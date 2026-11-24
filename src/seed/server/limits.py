@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """上限（設計書 §7.3）。1 日の回数（token、IP、全体）と、usage から概算した 1 日の費用。
-もう一つ、門で間違えた回数（番地ごと、分の単位。Tries）。
+もう一つ、門で間違えた回数（番地ごと、分の単位。Tries）と、記録に書く断った行の数（Denials）。
+番地は net_of で揃える（IPv6 は /64 で一つ。一人が持つ範囲なので、番地を替えて数を逃れられないように）。
 
-メモリ上の辞書だけで持ち、日付が変われば消す（Tries は時が過ぎれば消す。再起動でも消える）。token はハッシュ（sha256 の先頭 16 桁）で持つ。
+メモリ上の辞書だけで持ち、日付が変われば消す（Tries と Denials は時が過ぎれば消す。再起動でも消える）。token はハッシュ（sha256 の先頭 16 桁）で持つ。
 写真と座標は、ここには一切入らない。
 """
 
@@ -10,6 +11,8 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import ipaddress
+import re
 import threading
 import time
 from collections import Counter, OrderedDict, deque
@@ -21,11 +24,46 @@ PHOTOS_MAX = 6
 PHOTO_MAX = 2 * 1024 * 1024
 PHOTOS_TOTAL_MAX = 8 * 1024 * 1024
 CONNECT_PER_IP = 5  # token 無しの一言
+CONNECT_PER_WHO = 5  # 門が通した相手（招待コードの呼び名。open なら番地）ごとの一言、1 日
 # 門で間違えた回数（Tries）の既定。SEED_GATE_TRIES、SEED_GATE_WINDOW、SEED_GATE_BLOCK（秒）で変えられる
 GATE_TRIES = 10  # GATE_WINDOW 秒の中でこの回数を間違えた番地を止める
 GATE_WINDOW = 600
 GATE_BLOCK = 600  # 止める長さ。止めている間は正しいコードでも断る
 GATE_KEEP = 10_000  # 覚えておく番地の数。超えたら古い物から捨てる（メモリが大きくならないように）
+# 断った行の数（Denials）。三つの組に分け、組ごとに DENY_WINDOW 秒の中の繰り返しを一行にまとめる。
+# 試し（コードを当てる側）だけ、全部で DENY_WINDOW 秒に DENY_LINES 行まで
+DENY_WINDOW = 60
+DENY_LINES = 60
+DENY_MISSING = "断った: missing ほか {n} 回（{k} の番地から {m} 分に。一行にまとめた）"
+DENY_SUMMARY = "断った: {reason} ほか {n} 回（{ip} から {m} 分に。一行にまとめた）"
+DENY_OVERFLOW = "断った: 行が多いので {m} 分に {cap} 行で止めた（書かなかった {n} 件）"
+GATE_ACTION = "gate"  # まとめの行の、した事の欄
+_SUMMED = (
+    re.compile(r"^断った: (?:\S+ )?ほか (\d+) 回（.*から \d+ 分に。一行にまとめた）"),
+    re.compile(r"^断った: 行が多いので .*（書かなかった (\d+) 件）"),
+)
+MISSING = "missing"
+
+
+def net_of(ip: str) -> str:
+    """数える時の番地。IPv4 はそのまま、IPv6 は /64（例 2001:db8:1:2::/64）。読めない物はそのまま。
+
+    IPv4 を IPv6 の形で書いた物（::ffff:a.b.c.d）は IPv4 に戻す（/64 にすると IPv4 の全部が一つになるので）。
+    """
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 4:
+        return ip
+    if a.ipv4_mapped is not None:
+        return str(a.ipv4_mapped)
+    try:
+        return str(ipaddress.ip_network(f"{a.exploded}/64", strict=False))
+    except ValueError:
+        return ip
+
+
 # 100 万トークンあたりの US$。Opus 5.5 の値（設計書 §7.3）。ほかのモデルでも上限の目安としてこれを使う
 PRICE_PER_M = {"input": 4.00, "output": 20.00, "cache_read": 0.20, "cache_write": 5.00}
 
@@ -65,6 +103,8 @@ class Limits:
     by_ip: Counter = field(default_factory=Counter)
     lookups_by_ip: Counter = field(default_factory=Counter)
     connects_by_ip: Counter = field(default_factory=Counter)
+    connects_by_who: Counter = field(default_factory=Counter)
+    connect_pairs: set = field(default_factory=set)  # （門の相手, 送り先）。同じ組は 1 日 1 回
     talks_by: Counter = field(default_factory=Counter)
     reads: int = 0
     talks: int = 0
@@ -83,6 +123,8 @@ class Limits:
             self.by_ip.clear()
             self.lookups_by_ip.clear()
             self.connects_by_ip.clear()
+            self.connects_by_who.clear()
+            self.connect_pairs.clear()
             self.talks_by.clear()
             self.reads = 0
             self.talks = 0
@@ -140,6 +182,25 @@ class Limits:
                 raise LimitReached("ip")
             self.connects_by_ip[ip] += 1
 
+    def take_connect_by(self, who: str, to: str, ip: str | None = None) -> None:
+        """一言の回数。token の欄は送り手が選べるので、門が通した相手（who）で数える。
+
+        同じ who から同じ to へは 1 日 1 回、who ごとに 1 日 CONNECT_PER_WHO 回。ip を渡せば番地ごとの上限も見る。
+        全部通ってから数える（断られた回は数えない）。
+        """
+        with self._lock:
+            self._roll()
+            if (who, to) in self.connect_pairs:
+                raise LimitReached("pair")
+            if self.connects_by_who[who] >= CONNECT_PER_WHO:
+                raise LimitReached("who")
+            if ip is not None and self.connects_by_ip[ip] >= CONNECT_PER_IP:
+                raise LimitReached("ip")
+            self.connect_pairs.add((who, to))
+            self.connects_by_who[who] += 1
+            if ip is not None:
+                self.connects_by_ip[ip] += 1
+
     def spend(self, usage: dict) -> float:
         cost = cost_usd(usage)
         with self._lock:
@@ -184,6 +245,7 @@ class Tries:
 
     def blocked(self, ip: str) -> float:
         """止めていれば残りの秒（0 より大きい）。止めていなければ 0。"""
+        ip = net_of(ip)
         with self._lock:
             until = self._until.get(ip)
             if until is None:
@@ -196,6 +258,7 @@ class Tries:
 
     def fail(self, ip: str) -> bool:
         """間違えた一回を数える。これで止め始めたら True。"""
+        ip = net_of(ip)
         now = self.clock()
         with self._lock:
             q = self._fails.pop(ip, None) or deque()
@@ -218,3 +281,180 @@ class Tries:
                 del self._until[ip]
             while len(self._until) > self.keep:  # まだ多ければ、早く止め終える物から捨てる
                 del self._until[min(self._until, key=self._until.__getitem__)]
+
+
+def denied_count(detail: str, summed: bool = True) -> int:
+    """断った行が、いくつの要求の分か。まとめた行は書いてある数、ほかの断った行は 1、断った行でなければ 0。
+
+    summed が False なら、まとめの形の文でも 1（まとめの行は、した事が gate の行だけ。ほかの行の文は数を偽れる）。
+    """
+    if not detail.startswith("断った"):
+        return 0
+    if summed:
+        for pat in _SUMMED:
+            if m := pat.match(detail):
+                return int(m.group(1))
+    return 1
+
+
+class Denials:
+    """記録に書く断った行を数で抑える。鍵の無い要求を送り続けて、記録を際限なく大きくされないように。
+
+    三つの組に分け、組ごとに数える。どの組も、ほかの組の行を押し出せない。
+    - コード無し（呼び名 ?、理由 missing）: window 秒に一つの組。初めの一回は一行、ほかは数と、
+      揃えた番地の数（keep まで覚え、その先は回数だけ数える）。後で DENY_MISSING の一行。
+    - 試し（呼び名 ?、ほかの理由）: 組は（揃えた番地、理由）。後で DENY_SUMMARY の一行。
+      この組だけ全部で window 秒に lines 行まで。超えた分は数え、次の window 秒の初めに DENY_OVERFLOW の一行。
+    - 名のある物（呼び名が ? でない）: 組は（呼び名、理由）。番地によらず、名ごと理由ごとに初めの一行を書く。
+      後で、その呼び名で DENY_SUMMARY の一行（番地は初めの物。ほかの番地からも来ていれば「ほか」を付ける）。
+      全体の上限は無い（呼び名は台帳の数まで）。
+    まとめは window 秒が過ぎた後、次に何かを書く時に返す。覚える組は keep まで（超えたら古い物のまとめを返して捨てる）。
+    返すのは書く行（呼び名、文）だけで、書くのは呼ぶ側（gate.Journal）。clock は差し替えられる（テスト）。
+    """
+
+    def __init__(
+        self,
+        window: float = DENY_WINDOW,
+        lines: int = DENY_LINES,
+        keep: int = GATE_KEEP,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.window = max(1.0, float(window))
+        self.lines = max(1, lines)
+        self.keep = max(1, keep)
+        self.clock = clock
+        self._miss: list | None = None  # [初めの時, まとめる数, 揃えた番地の集まり]
+        self._guess: OrderedDict[tuple[str, str], list] = OrderedDict()  # （番地, 理由）→ [初めの時, 数]
+        self._named: OrderedDict[tuple[str, str], list] = (
+            OrderedDict()
+        )  # （呼び名, 理由）→ [時, 数, 番地, ほか]
+        self._start: float | None = None  # 試しの上限の window の初め
+        self._used = 0  # その window に書いた試しの行
+        self._dropped = 0  # その window に書かなかった試しの数
+        self._lock = threading.Lock()
+
+    def _minutes(self) -> int:
+        return max(1, round(self.window / 60))
+
+    # ---- 試しの組の上限
+
+    def _roll(self, now: float, out: list[tuple[str, str]]) -> None:
+        if self._start is not None and now >= self._start + self.window:
+            if self._dropped:
+                out.append(("?", DENY_OVERFLOW.format(m=self._minutes(), cap=self.lines, n=self._dropped)))
+            self._start, self._used, self._dropped = None, 0, 0
+
+    def _room(self, now: float, out: list[tuple[str, str]]) -> bool:
+        """試しの組に一行の空きがあれば使って True。"""
+        self._roll(now, out)
+        if self._start is None:
+            self._start = now
+        if self._used < self.lines:
+            self._used += 1
+            return True
+        return False
+
+    # ---- まとめの行
+
+    def _miss_line(self, out: list[tuple[str, str]]) -> None:
+        _s, n, nets = self._miss  # type: ignore[misc]
+        self._miss = None
+        if n > 0:
+            out.append(("?", DENY_MISSING.format(n=n, k=len(nets), m=self._minutes())))
+
+    def _guess_line(self, key: tuple[str, str], n: int, now: float, out: list[tuple[str, str]]) -> None:
+        if n <= 0:
+            return
+        if self._room(now, out):
+            net, reason = key
+            out.append(("?", DENY_SUMMARY.format(reason=reason, n=n, ip=net, m=self._minutes())))
+        else:
+            self._dropped += n
+
+    def _named_line(self, key: tuple[str, str], got: list, out: list[tuple[str, str]]) -> None:
+        _s, n, net, more = got
+        if n > 0:
+            actor, reason = key
+            where = f"{net} ほか" if more else net
+            line = DENY_SUMMARY.format(reason=reason, n=n, ip=where, m=self._minutes())
+            out.append((actor, " ".join(line.split())))  # 理由が空なら空白を一つに
+
+    def _expire(self, now: float, out: list[tuple[str, str]]) -> None:
+        self._roll(now, out)
+        if self._miss is not None and self._miss[0] + self.window <= now:
+            self._miss_line(out)
+        while self._guess:
+            key, (start, n) = next(iter(self._guess.items()))
+            if start + self.window > now:
+                break
+            del self._guess[key]
+            self._guess_line(key, n, now, out)
+        while self._named:
+            key, got = next(iter(self._named.items()))
+            if got[0] + self.window > now:
+                break
+            del self._named[key]
+            self._named_line(key, got, out)
+
+    def flush(self) -> list[tuple[str, str]]:
+        """window 秒が過ぎた組のまとめの行と、試しの上限で止めた分の行。（呼び名、文）の並び。"""
+        out: list[tuple[str, str]] = []
+        with self._lock:
+            self._expire(self.clock(), out)
+        return out
+
+    def take(self, ip: str, actor: str = "?", reason: str = "") -> tuple[list[tuple[str, str]], bool]:
+        """断った一回。（先に書く行、この一回の行を書くか）。"""
+        now = self.clock()
+        net = net_of(ip)
+        actor = actor or "?"
+        out: list[tuple[str, str]] = []
+        with self._lock:
+            self._expire(now, out)
+            if actor != "?":
+                return out, self._take_named((actor, reason), net, now, out)
+            if reason == MISSING:
+                if self._miss is None:
+                    self._miss = [now, 0, {net}]
+                    return out, True
+                self._miss[1] += 1
+                if len(self._miss[2]) < self.keep:
+                    self._miss[2].add(net)
+                return out, False
+            return out, self._take_guess((net, reason), now, out)
+
+    def _take_named(self, key: tuple[str, str], net: str, now: float, out: list[tuple[str, str]]) -> bool:
+        got = self._named.get(key)
+        if got is not None:
+            got[1] += 1
+            got[3] = got[3] or net != got[2]
+            return False
+        self._named[key] = [now, 0, net, False]
+        while len(self._named) > self.keep:
+            old, g = self._named.popitem(last=False)
+            self._named_line(old, g, out)
+        return True
+
+    def _take_guess(self, key: tuple[str, str], now: float, out: list[tuple[str, str]]) -> bool:
+        got = self._guess.get(key)
+        if got is not None:
+            got[1] += 1
+            return False
+        self._guess[key] = [now, 0]
+        while len(self._guess) > self.keep:
+            old, (_s, n) = self._guess.popitem(last=False)
+            self._guess_line(old, n, now, out)
+        if self._room(now, out):
+            return True
+        self._dropped += 1
+        return False
+
+    def pending(self) -> int:
+        """数えたが、まだ書いていない要求の数。"""
+        with self._lock:
+            return (
+                (self._miss[1] if self._miss is not None else 0)
+                + sum(g[1] for g in self._guess.values())
+                + sum(g[1] for g in self._named.values())
+                + self._dropped
+            )
