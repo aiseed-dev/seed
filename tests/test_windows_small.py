@@ -77,7 +77,10 @@ def newlines(monkeypatch):
 def test_index_writes_lf(tmp_path, newlines):
     (tmp_path / "public").mkdir()
     index.write_index(tmp_path / "public", tmp_path / "connections")
-    assert newlines and all(n == "\n" for _, n in newlines), newlines
+    # 索引は records.write_atomic で bytes のまま書く（検-062。改行を変える所が無いので、Windows でも \n）
+    raw = (tmp_path / "public" / "index.json").read_bytes()
+    assert b"\n" in raw and b"\r\n" not in raw
+    assert all(n == "\n" for _, n in newlines), newlines
 
 
 def test_site_writes_lf(tmp_path, newlines):

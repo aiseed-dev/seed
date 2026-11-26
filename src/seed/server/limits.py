@@ -52,9 +52,10 @@ def net_of(ip: str) -> str:
     """数える時の番地。IPv4 はそのまま、IPv6 は /64（例 2001:db8:1:2::/64）。読めない物はそのまま。
 
     IPv4 を IPv6 の形で書いた物（::ffff:a.b.c.d）は IPv4 に戻す（/64 にすると IPv4 の全部が一つになるので）。
+    範囲の付いた物（fe80::1%eth0）は、% から後ろを落としてから揃える（付いたままだと /64 にならず、番地ごとに数える）。
     """
     try:
-        a = ipaddress.ip_address(ip)
+        a = ipaddress.ip_address(ip.split("%", 1)[0] if "%" in ip else ip)
     except ValueError:
         return ip
     if a.version == 4:

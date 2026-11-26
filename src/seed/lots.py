@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import records
 from .records import EMPTY, HEADING_RE
 
 H_LOTS = "Lots"
@@ -103,9 +104,13 @@ def append_to_section(path: Path, heading: str, line: str) -> None:
     """見出しの下の最後の行の後ろに一行足す。ほかの文（本人が書いた物）は触らない。
 
     ファイルか見出しが無ければ作る。見出しの下の (none) は外す。
+    行は \\n だけで分ける（splitlines は縦のタブ、改頁、U+2028 なども行の区切りと見て、本人の文の中のそれを改行に
+    変えるため。読む時も改行を替えない）。書くのは一時のファイルに書いて置き換える形（records.write_atomic。検-061 の 4）。
     """
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    lines = text.splitlines()
+    text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":  # 終わりの改行の後ろの空（splitlines と同じ数に）
+        lines.pop()
     start = next((i for i, raw in enumerate(lines) if raw.strip() == f"## {heading}"), None)
     if start is None:
         if lines and lines[-1].strip():
@@ -122,7 +127,7 @@ def append_to_section(path: Path, heading: str, line: str) -> None:
             lines[start + 1 : start + 1] = ["", line]
         else:
             lines.insert(last + 1, line)
-    path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    records.write_atomic(path, "\n".join(lines).rstrip("\n") + "\n")
 
 
 def add_lot(root: Path, lot: Lot) -> Path:

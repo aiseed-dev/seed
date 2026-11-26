@@ -119,6 +119,11 @@ def parse_expect(payload: dict, todo: list[Line]) -> list[Line]:
     return out
 
 
+def _order(l: Line) -> tuple[int, int]:
+    """h<数> の行は数の順に前へ。ほかの key（本人が書いた行など）は後ろに、元の並びのまま（検-063 の 3）。"""
+    return (0, int(l.key[1:])) if R.CHECK_KEY_RE.match(l.key) else (1, 0)
+
+
 def _conf(d: dict) -> float | None:
     try:
         return max(0.0, min(1.0, round(float(d["confidence"]), 2)))
@@ -137,7 +142,7 @@ def expect(folder: Folder, model: str | None = None) -> Hypotheses:
     old = {(l.key, l.text): l for l in h.expect}
     kept = [l for l in h.expect if l.key not in {n.key for n in new}]
     merged = [o if (o := old.get((n.key, n.text))) is not None else n for n in new]
-    h.set_expect(sorted(kept + merged, key=lambda l: int(l.key[1:])), used)
+    h.set_expect(sorted(kept + merged, key=_order), used)
     h.write(folder.hypotheses)
     return h
 
@@ -181,7 +186,7 @@ def parse_check(payload: dict, items: dict[str, tuple[str, str]]) -> list[Line]:
             continue
         result = d.get("result") if d.get("result") in R.CHECK_RESULTS else "cannot tell"
         out.append(Line(key, f"{result}: {_flat(d.get('seen'))}", _conf(d)))
-    return sorted(out, key=lambda l: int(l.key[1:]))
+    return sorted(out, key=_order)
 
 
 def check(folder: Folder, obs: Observation, model: str | None = None) -> list[Line]:

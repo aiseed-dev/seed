@@ -382,6 +382,14 @@ class _Store:
                 break
             del self._items[key]
 
+    def _room(self, owner: str) -> None:
+        """持ち主の生きている物を OWNER_KEEP - 1 まで減らす（古い物から）。値の四つ目が持ち主。空の持ち主は数えない。"""
+        if not owner:
+            return
+        mine = [k for k, (_, v) in self._items.items() if v[3] == owner]  # 古い物が前
+        for k in mine[: max(0, len(mine) - OWNER_KEEP + 1)]:
+            del self._items[k]
+
     def _put(self, key: str, value: object) -> None:
         now = self.clock()
         self._sweep(now)
@@ -410,16 +418,14 @@ class Pending(_Store):
 
     持ち主（番地）を渡せば、一つの持ち主が生きている物を OWNER_KEEP まで持てる。
     超える時はその持ち主の古い物から捨てるので、一つの番地がほかの人の物を押し出せない。
+    持ち主は呼ぶ側が揃えて渡す（IPv6 は /64 で一つ。番地を替えて上限を逃れられないように）。
     """
 
     def put(self, challenge: bytes, kind: str, extra: dict | None = None, owner: str = "") -> str:
         state = secrets.token_urlsafe(24)
         with self._lock:
             self._sweep(self.clock())
-            if owner:
-                mine = [k for k, (_, v) in self._items.items() if v[3] == owner]  # 古い物が前
-                for k in mine[: max(0, len(mine) - OWNER_KEEP + 1)]:
-                    del self._items[k]
+            self._room(owner)
             self._put(state, (challenge, kind, dict(extra or {}), owner))
         return state
 
@@ -433,24 +439,32 @@ class Pending(_Store):
 
 
 class Pickups(_Store):
-    """受け取りコード: 数字 8 桁 →（呼び名、範囲、鍵の番号）。生きている物の中で重ならない。"""
+    """受け取りコード: 数字 8 桁 →（呼び名、範囲、鍵の番号、持ち主）。生きている物の中で重ならない。
 
-    def issue(self, name: str, scopes: list[str], cred_id: str = "") -> str:
+    持ち主の上限は Pending と同じ（OWNER_KEEP）。一人が入るを繰り返しても、ほかの人の物を押し出せない。
+    """
+
+    def issue(self, name: str, scopes: list[str], cred_id: str = "", owner: str = "") -> str:
         with self._lock:
             self._sweep(self.clock())
+            self._room(owner)
             while True:
                 code = f"{secrets.randbelow(10**CODE_DIGITS):0{CODE_DIGITS}d}"
                 if code not in self._items:
                     break
-            self._put(code, (name, list(scopes), cred_id))
+            self._put(code, (name, list(scopes), cred_id, owner))
         return code
 
     def take(self, code: str) -> tuple[str, list[str], str] | None:
-        """一度きり。空白とハイフンは除いて見る。"""
+        """一度きり。空白とハイフンは除いて見る。（呼び名、範囲、鍵の番号）。"""
         code = "".join(c for c in str(code or "") if c not in " -　")
         if len(code) != CODE_DIGITS or not code.isdigit():
             return None
-        return self.pop(code)  # type: ignore[return-value]
+        got = self.pop(code)
+        if got is None:
+            return None
+        name, scopes, cred_id, _owner = got  # type: ignore[misc]
+        return name, scopes, cred_id
 
 
 # ---- webauthn の呼び出し

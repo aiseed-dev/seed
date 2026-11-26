@@ -51,16 +51,47 @@ def sample(items: list, k: int) -> list:
 # ---- where a photo was taken ----------------------------------------------
 
 
+class ParcelUnreadable(ValueError):
+    """parcel.geojson is there but not a shape we can read (no coordinates, a point without two numbers, ...)."""
+
+
+def _point(p) -> list[float]:
+    """The first two numbers of a GeoJSON position (lon, lat); a height after them is allowed and dropped."""
+    if not isinstance(p, list | tuple) or len(p) < 2 or any(isinstance(v, bool) for v in p[:2]):
+        raise ParcelUnreadable("a position needs two numbers")
+    try:
+        x, y = float(p[0]), float(p[1])
+    except (TypeError, ValueError) as e:
+        raise ParcelUnreadable("a position needs two numbers") from e
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ParcelUnreadable("a position needs two finite numbers")
+    return [x, y]
+
+
+def _ring(ring) -> Ring:
+    if not isinstance(ring, list | tuple):
+        raise ParcelUnreadable("a ring is a list of positions")
+    return [_point(p) for p in ring]
+
+
 def _rings(geom: dict) -> list[list[list[float]]]:
-    if geom.get("type") == "Polygon":
-        return geom["coordinates"][:1]
-    if geom.get("type") == "MultiPolygon":
-        return [poly[0] for poly in geom["coordinates"]]
+    try:
+        if geom.get("type") == "Polygon":
+            return [_ring(geom["coordinates"][0])]
+        if geom.get("type") == "MultiPolygon":
+            return [_ring(poly[0]) for poly in geom["coordinates"]]
+    except (KeyError, IndexError, TypeError) as e:  # coordinates が無い、空、形が違う
+        raise ParcelUnreadable(f"{geom.get('type')} without readable coordinates") from e
     return []
 
 
 def parcels(field_root: Path) -> list[Ring]:
-    """The outer rings of the field's parcel (parcel.geojson: a GeoJSON geometry, or a Feature holding one)."""
+    """The outer rings of the field's parcel (parcel.geojson: a GeoJSON geometry, or a Feature holding one).
+
+    Each position is cut to its first two numbers (GeoJSON allows a height after them). A Polygon or
+    MultiPolygon whose coordinates cannot be read raises ParcelUnreadable (fieldctx says so in one line and goes
+    on as if there were no parcel); no file, unreadable JSON or another type of geometry gives [].
+    """
     p = Path(field_root) / PARCEL_FILE
     if not p.exists():
         return []
@@ -80,7 +111,8 @@ def save_parcel(field_root: Path, geometry: dict) -> Path:
 
 def inside(lon: float, lat: float, ring: list[list[float]]) -> bool:
     hit = False
-    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+    for p1, p2 in zip(ring, ring[1:] + ring[:1]):
+        (x1, y1), (x2, y2) = p1[:2], p2[:2]  # a height after the two numbers is dropped
         if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
             hit = not hit
     return hit
@@ -99,7 +131,7 @@ def frame(points: list[tuple[float, float]], rings: list[Ring]) -> tuple[Box, st
         return None
     best = max(rings, key=lambda r: sum(inside(x, y, r) for x, y in points), default=None)
     if best and 2 * sum(inside(x, y, best) for x, y in points) >= len(points):
-        return _bounds([(x, y) for x, y in best]), "parcel", best
+        return _bounds([(p[0], p[1]) for p in best]), "parcel", best
     return _bounds(points), "walk", best
 
 
@@ -110,7 +142,8 @@ def outside(lon: float, lat: float, ring: list[list[float]]) -> tuple[int, str] 
         return None
     m_lon = EARTH_M_PER_DEG * math.cos(math.radians(lat))
     best = None
-    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+    for p1, p2 in zip(ring, ring[1:] + ring[:1]):
+        (x1, y1), (x2, y2) = p1[:2], p2[:2]
         ax, ay = (x1 - lon) * m_lon, (y1 - lat) * EARTH_M_PER_DEG  # the segment, in metres from the point
         bx, by = (x2 - lon) * m_lon, (y2 - lat) * EARTH_M_PER_DEG
         dx, dy = bx - ax, by - ay

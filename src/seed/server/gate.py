@@ -437,6 +437,29 @@ class TokenBook:
         return None, "unknown"
 
 
+LOG_KEY_MIN = 32  # 記録の署名の鍵の長さの下限（バイト）。作り方の手順は 32 バイトの乱数
+
+
+def key_warnings(key) -> list[str]:
+    """署名の鍵の知らせ: ほかの人（組とほか）に許しが在る、短い。鍵の中身は書かない。
+
+    kagi の Key.warning（600 でなければ出る）は使わない。systemd の LoadCredential は 0400 で渡すので、
+    それでは deb2 で起きるたびに出る。持ち主だけが読める形（0400、0600）なら静か。
+    """
+    try:
+        st = key.path.stat()
+    except OSError:
+        return []
+    out = []
+    mode = st.st_mode & 0o777
+    if mode & 0o077:
+        out.append(f"署名の鍵の許可が {mode:03o}（ほかの人が読めない形にする: chmod 600 {key.path}）")
+    size = st.st_size
+    if size < LOG_KEY_MIN:
+        out.append(f"署名の鍵が {size} バイトしかない（{LOG_KEY_MIN} バイトの乱数にする: {key.path}）")
+    return out
+
+
 class Journal:
     """誰が何をしたかの記録。kagi の記録の形で追記する。署名の鍵が無ければ書かない（/health に off と出る）。
 
@@ -459,6 +482,10 @@ class Journal:
             self.state = "on"
         except Exception as e:  # noqa: BLE001  記録の用意で落ちても、サーバーは立ち上げる
             log.warning("記録を始められない（%s）: %s", path, type(e).__name__)
+            return
+        # 断りはしない。起きる時に一行（kagi の命令と同じ知らせ。検-062）
+        for line in key_warnings(self._key):
+            log.warning("記録: %s", line)
 
     def _write(self, actor: str, action: str, detail: str) -> None:
         try:

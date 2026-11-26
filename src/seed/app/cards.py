@@ -11,6 +11,7 @@ import datetime as dt
 from typing import TYPE_CHECKING
 
 import flet as ft
+import yaml
 
 from seed import __version__, client, local
 from seed import fields as fields_mod
@@ -93,7 +94,10 @@ def published_card(app: App) -> list[ft.Control]:
             except Exception as ex:  # noqa: BLE001 — 本人に一文で見せる
                 app.toast(error_text(ex, app.lang, server=app.settings.server))
                 return
-            (app.folder.public / f"{pid}.md").unlink(missing_ok=True)  # 控えは消す（観察は残る）
+            # 控えは消す（観察は残る）。id は手元のファイルの前書きから来るので、公開の id の形の時だけ
+            # （`../` の入った id で、フォルダーの外のファイルを消さない。検-063 の 5）
+            if R.ID_RE.match(pid):
+                (app.folder.public / f"{pid}.md").unlink(missing_ok=True)
             app.index = None
             app.toast(t("unpublished", id=pid))
             app.refresh()
@@ -120,8 +124,12 @@ def published_card(app: App) -> list[ft.Control]:
     for p in sorted(app.folder.public.glob("*.md")) if app.folder.public.exists() else []:
         try:
             pub = Public.read(p)
-        except (ValueError, TypeError) as ex:
-            out.append(theme.error(f"{p.name}: {ex}"))
+        except (ValueError, TypeError, KeyError, yaml.YAMLError) as ex:  # record_card と同じ組
+            out.append(
+                theme.error(
+                    f"{p.name}: {type(ex).__name__}" if isinstance(ex, yaml.YAMLError) else f"{p.name}: {ex}"
+                )
+            )
             continue
         sure = st.get("confirm") == ("unpublish", pub.id)
         out.append(
@@ -318,8 +326,8 @@ def record_card(app: App, rid: str) -> ft.Control:
                 body.append(theme.muted(day))
                 body += [web_image(server_url(app, R.photo_url(pub.id, n)), w, w * 0.75) for n in shots]
                 body += [theme.line_text(l, app.lang) for l in lines]
-        except (ValueError, TypeError):
-            body = [theme.mono(got[1])]
+        except (ValueError, TypeError, KeyError, yaml.YAMLError):
+            body = [theme.mono(str(got[1]))]  # 受ける例外は、公開の受け取り（server/publish.py）と同じ組
 
     def to_whom(e) -> None:
         st["talk_to"] = rid

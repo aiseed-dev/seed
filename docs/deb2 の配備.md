@@ -243,10 +243,12 @@ sudo systemctl reload caddy
 1. deb2 の Caddy の全体の設定（`/etc/caddy/Caddyfile` の先頭の `{ servers { ... } }`）に、Cloudflare の範囲の `trusted_proxies static <範囲…>` と `trusted_proxies_strict`。範囲は https://www.cloudflare.com/ips/ の一覧。これで Caddy の `{client_ip}` が本当の客の IP になる。
 2. seed のブロックの `reverse_proxy` の中の `header_up X-Forwarded-For {client_ip}`（`deploy/Caddyfile` に書いてある）。uvicorn は `X-Forwarded-For` の並びの一番右を取る。Caddy は信じた相手から来た並びに相手の IP を足して渡す（客, Cloudflare）ので、1 だけでは Cloudflare の IP で数える（検-005、11-24。uvicorn 0.54.0 で、並びを作って確かめた）。
 
+3. 途中で止めた繋ぎを切る時間（検-065、11-26）。同じ全体の設定の `servers { ... }` の中に `timeouts { read_header 10s read_body 5m idle 2m }`。uvicorn は、頭の行の途中や、本文の途中で止まった相手を待ち続けるので、前に立つ Caddy が切る。`read_body` は、話すの本文（一番大きくて約 23 MiB）が遅い回線でも届く長さにした。全体の設定なので、deb2 の Caddy のほかのサイトにも効く。
+
 在るかを見る:
 
 ```bash
-grep -n 'trusted_proxies\|header_up X-Forwarded-For' /etc/caddy/Caddyfile
+grep -n 'trusted_proxies\|header_up X-Forwarded-For\|timeouts\|request_body' /etc/caddy/Caddyfile
 ```
 
 置いた後の確かめ: 違う招待コードで `POST /api/lookup` を 2 回だけ叩き、1 分待って、管理の画面の「操作の記録」を開く。2 回なら、どの番地も止まらない（10 回叩くと、設定が欠けていた時に、叩いた側でなく Cloudflare の番地が 10 分止まり、そこを通る全員が断られる）。口は lookup を使う（`/api/whoami` の断りは、間違いには数えるが、記録に行を書かない）。同じ命令を 2 回打つ。

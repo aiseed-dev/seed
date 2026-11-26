@@ -25,7 +25,10 @@ ImportCredential=seed.anthropic
 ImportCredential=seed.plantnet
 # --no-access-log: /api/lookup は招待コードを query で受けるので、uvicorn の一行のログ（journald）にコードが残る（11-05 に手元で見た）
 # uvicorn は 127.0.0.1（Caddy）からの X-Forwarded-For と X-Forwarded-Proto を既定で信じる（返す url が https://seed.aiseed.dev/ になる。11-05 に手元で確かめた）
-ExecStart=/opt/seed/.venv/bin/uvicorn seed.server.main:app --host 127.0.0.1 --port 8010 --no-access-log
+# --limit-concurrency: 同時に開いている繋ぎと要求が 256 を超えた分は、すぐ 503（開けるファイルを使い切らない。検-065、11-26）。
+# 途中で止めた繋ぎを切るのは前に立つ Caddy（配備 0-7 の 3）。開けるファイルの数は LimitNOFILE で明示する
+ExecStart=/opt/seed/.venv/bin/uvicorn seed.server.main:app --host 127.0.0.1 --port 8010 --no-access-log --limit-concurrency 256
+LimitNOFILE=4096
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

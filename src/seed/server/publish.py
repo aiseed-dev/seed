@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -34,6 +35,8 @@ from .. import index
 from .. import records as R
 from .limits import token_hash
 from .settings import Settings
+
+log = logging.getLogger("seed.server")
 
 MARKDOWN_MAX = 64 * 1024
 TOKEN_MIN, TOKEN_MAX = 16, 200
@@ -91,7 +94,7 @@ def owned_by(settings: Settings, record_id: str, token: str) -> bool:
 
 def public_path(settings: Settings, record_id: str) -> Path:
     if not R.ID_RE.match(record_id):
-        raise PublishError(400, ["id は [a-z0-9-]+"])
+        raise PublishError(400, [f"id は [a-z0-9-] の {R.ID_MAX} 字まで"])
     return settings.public_dir / f"{record_id}.md"
 
 
@@ -164,7 +167,7 @@ RETURNED = ".returned.json"  # id → {"reason": 戻した理由, "returned": �
 
 def pending_path(settings: Settings, record_id: str) -> Path:
     if not R.ID_RE.match(record_id):
-        raise PublishError(400, ["id は [a-z0-9-]+"])
+        raise PublishError(400, [f"id は [a-z0-9-] の {R.ID_MAX} 字まで"])
     return settings.pending_dir / f"{record_id}.md"
 
 
@@ -200,8 +203,8 @@ def rebuild(settings: Settings) -> dict:
     idx = index.write_index(settings.public_dir, settings.connections_dir, settings.index_path)
     try:
         pages.write_site(settings)
-    except OSError:
-        pass  # 静的サイトが書けなくても API は動く
+    except OSError as e:  # 静的サイトが書けなくても API は動く。書けなかった事はログに一行（検-060）
+        log.warning("静的サイトを書けない（%s）: %s", settings.site_dir, type(e).__name__)
     return idx
 
 
@@ -485,7 +488,7 @@ def published_on(settings: Settings, record_id: str) -> str:
 def connections(settings: Settings, record_id: str) -> list[dict]:
     """その公開に寄せられた一言（新しい物が先）。name はファイルの名の幹で、消す時に使う。"""
     if not R.ID_RE.match(record_id):
-        raise PublishError(400, ["id は [a-z0-9-]+"])
+        raise PublishError(400, [f"id は [a-z0-9-] の {R.ID_MAX} 字まで"])
     folder = settings.connections_dir / record_id
     out = []
     for f in sorted(folder.glob("*.md"), reverse=True) if folder.is_dir() else []:

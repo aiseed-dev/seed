@@ -274,9 +274,11 @@ def t_list_observations(desk: Desk, inp: dict) -> str:
 
 
 def t_read_observation(desk: Desk, inp: dict) -> str:
+    from .land import scrub
+
     obs = Observation.read(desk.obs_path(inp.get("name")))
-    # 細かい座標は渡さない（本人が足した前書きの鍵にも座標がありうる）
-    return dataclasses.replace(obs, location=None, kept_front={}).render()
+    # 細かい座標は渡さない（本人が足した前書きの鍵にも座標がありうる。本文の行の中のも「…」に。検-064 の足しの 4）
+    return scrub(dataclasses.replace(obs, location=None, kept_front={}).render())
 
 
 def t_view_photo(desk: Desk, inp: dict) -> list[dict]:
@@ -298,8 +300,9 @@ def t_view_photo(desk: Desk, inp: dict) -> list[dict]:
 
 def t_photos_by_place(desk: Desk, inp: dict) -> str:
     from . import album
+    from .land import scrub
 
-    return album.render_places(album.by_place(desk.folder), desk.language) or "写真はまだ無い"
+    return scrub(album.render_places(album.by_place(desk.folder), desk.language)) or "写真はまだ無い"
 
 
 def t_mark_line(desk: Desk, inp: dict) -> str:
@@ -343,9 +346,11 @@ def t_write_reading(desk: Desk, inp: dict) -> str:
 
 
 def t_read_plan(desk: Desk, inp: dict) -> str:
+    from .land import scrub
+
     if not desk.folder.plan.exists():
         return "栽培計画（plan.md）はまだ無い。write_plan で作れる"
-    return Plan.read(desk.folder.plan).render()
+    return scrub(Plan.read(desk.folder.plan).render())  # 細かい座標は「…」に（read_land と同じ）
 
 
 def t_write_plan(desk: Desk, inp: dict) -> str:
@@ -373,6 +378,8 @@ def t_read_land(desk: Desk, inp: dict) -> str:
 
 
 def t_read_hypotheses(desk: Desk, inp: dict) -> str:
+    from .land import scrub
+
     h = R.Hypotheses.read(desk.folder.hypotheses)
     out = ["## Hypotheses", R.render_lines(h.lines)]
     if h.expect:
@@ -383,7 +390,7 @@ def t_read_hypotheses(desk: Desk, inp: dict) -> str:
         checks += [f"{path.stem} {l.render()}" for l in obs.checks]
     if checks:
         out += ["", "## 観察ごとの Checks", *checks]
-    return "\n".join(out)
+    return scrub("\n".join(out))  # 資料の URL の中の座標も「…」に（read_land と同じ。検-064 の足しの 4）
 
 
 def t_add_hypothesis(desk: Desk, inp: dict) -> str:

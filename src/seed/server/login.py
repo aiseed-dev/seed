@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse
 
 from . import gate, pages
 from . import passkey as PK
+from .limits import net_of
 from .settings import Settings
 
 RP_NAME = "seed"
@@ -73,6 +74,10 @@ def mount(app: FastAPI, settings: Settings) -> None:
         if not settings.passkey_ready():
             return M._error(503, "passkey_unavailable", detail=[NOT_READY])
         return None
+
+    def owner(request: Request) -> str:
+        """問いの値と受け取りコードの持ち主。番地を間違いの数えと同じに揃える（IPv6 は /64 で一つ。検-059）。"""
+        return net_of(M._client_ip(request))
 
     def where() -> tuple[str, str]:
         rp = PK.site(settings.public_url)
@@ -153,7 +158,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
             challenge,
             "register",
             {"name": name, "enrol": sha, "grants": grants, "user": user},
-            M._client_ip(request),
+            owner(request),
         )
         return {"options": options, "state": state}
 
@@ -222,7 +227,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
             return shut
         rp_id, _origin = where()
         options, challenge = PK.login_options(rp_id)
-        return {"options": options, "state": pending.put(challenge, "login", None, M._client_ip(request))}
+        return {"options": options, "state": pending.put(challenge, "login", None, owner(request))}
 
     @app.post("/api/passkey/login/verify")
     async def login_verify(request: Request):
@@ -242,7 +247,9 @@ def mount(app: FastAPI, settings: Settings) -> None:
             return no("form")
         taken = pending.take(str(data.get("state") or ""), "login")
         if taken is None:
-            return no("state")
+            # 問いの値が無い・期限切れは数えない。ほかの人に押し出された本人が止まらないように（検-059）。
+            # state は長い乱数なので、当てる試しにはならない
+            return rejected(ip, action, "?", "state")
         challenge, _ = taken
         cred = data.get("credential")
         cid = PK.credential_id(cred)
@@ -260,7 +267,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
             await run_in_threadpool(PK.touch, settings.passkey_file, cid, count)
         except (PK.PasskeyError, OSError):
             return rejected(ip, action, entry["name"], "store")
-        code = pickups.issue(entry["name"], list(entry["scope"]), cid)
+        code = pickups.issue(entry["name"], list(entry["scope"]), cid, owner(request))
         settings.journal.record(entry["name"], action, "通した")
         return {
             "name": entry["name"],

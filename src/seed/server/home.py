@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import socket
 import tempfile
 import threading
@@ -103,9 +104,16 @@ def where_of(raw: str | None) -> dict:
             pass
     for k in WHERE_KEYS:
         v = got.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[k] = v
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and _finite(v):
+            out[k] = v  # NaN と無限大は入れない（隣の .json がほかの道具で読めなくなる）
     return out
+
+
+def _finite(v: float) -> bool:
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # float にできない大きさの整数
+        return False
 
 
 def keep_video(folder: Folder, tmp: Path, where: dict) -> Path:

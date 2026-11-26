@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from . import concepts, plants, walk
@@ -36,7 +37,15 @@ def lines(folder: Folder, obs: Observation, previous: Observation | None = None)
     """依頼に足す節（無ければ []）。"""
     out: list[str] = []
     entries = walk_entries(folder, obs)
-    rings = walk.parcels(folder.root)
+    try:
+        rings = walk.parcels(folder.root)
+    except walk.ParcelUnreadable as e:
+        # 本人が置いた形の違う GeoJSON。読みは止めず、筆の形が無い物として進む（検-063 の 1）
+        print(
+            f"seed: {folder.root / walk.PARCEL_FILE} を読めない（{e}）。筆の形は無い物として進めます",
+            file=sys.stderr,
+        )
+        rings = []
     if len(entries) > 1 or rings:
         lab = walk.labels(entries, rings)
         out += ["", "## 写真の位置（歩いた順。zone と emerging の行はこの語と (photos n, m) で書く）"]

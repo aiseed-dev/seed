@@ -9,6 +9,7 @@ Web に出すのは入口（/）と公開された記録の閲覧（/p/<id>）�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -20,9 +21,11 @@ from pathlib import Path
 import anthropic
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
-from starlette.datastructures import MutableHeaders, UploadFile
+from starlette.datastructures import Headers, MutableHeaders, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .. import __version__, index, lang, local
@@ -77,9 +80,29 @@ class TooLarge(Exception):
     pass
 
 
+BODY_WAIT = 20.0  # 本文の次の塊を待つ秒。来なければ 408 で答えて終える（検-065）
+SLOW = "本文が途中で止まりました。もう一度送ってください。"
+
+
+class SlowBody(Exception):
+    """本文の次の塊が BODY_WAIT 秒来なかった。create_app の扱いが 408 で答える。"""
+
+
+async def _next(it: AsyncIterator[bytes]) -> bytes:
+    return await it.__anext__()
+
+
 async def _counted(stream: AsyncIterator[bytes], limit: int) -> AsyncIterator[bytes]:
+    """本文を数えながら渡す。limit を超えれば TooLarge、次の塊が BODY_WAIT 秒来なければ SlowBody。"""
     n = 0
-    async for chunk in stream:
+    it = aiter(stream)
+    while True:
+        try:
+            chunk = await asyncio.wait_for(_next(it), BODY_WAIT)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise SlowBody from None
         n += len(chunk)
         if n > limit:
             raise TooLarge
@@ -199,6 +222,81 @@ class NoSniff:
         await self.app(scope, receive, put)
 
 
+# 本文を型で受ける口の本文の上限（検-058）。FastAPI は関数に入る前に本文を全部読むので、その前に層で数える。
+# 一言は、言葉と呼び名の上限の字を全部 \uXXXX の対（一字 12 バイト）で書いても入る大きさに、token などの余り
+CONNECT_BODY_MAX = (R.WORD_MAX + C.NAME_MAX) * 12 + 4 * 1024
+SMALL_BODY_MAX = 4 * 1024  # 取り下げ（token と招待コード）と管理の口（呼び名、範囲、戻す理由 200 字など）
+# (method、道の形、上限)。method が空なら全部。自分で本文を数える口（照会、読み、草の名、公開、話す、パスキー）は
+# 入れない（それぞれの今の上限で数える）。載せる（approve）は管理の口に入るが、こちらの方が大きいので今の上限のまま
+BODY_LIMITS = (
+    ("POST", re.compile(r"/api/connect"), CONNECT_BODY_MAX),
+    ("DELETE", re.compile(r"/api/publish/[^/]+"), SMALL_BODY_MAX),
+    ("", re.compile(r"/api/admin/.*"), SMALL_BODY_MAX),
+)
+TOO_LARGE_BODY = "本文が大きすぎます"
+
+
+def body_limit(method: str, path: str) -> int | None:
+    """その口の本文の上限（層で数える口だけ）。表に無い口は None。"""
+    for m, pattern, limit in BODY_LIMITS:
+        if (not m or m == method) and pattern.fullmatch(path):
+            return limit
+    return None
+
+
+class BodyLimit:
+    """表（BODY_LIMITS）の口の本文を、上限まで受けてから渡す（検-058、検-065）。NoSniff と同じ ASGI のままの層。
+
+    Content-Length が上限を超える物は読まずに 413。無い・偽る物は、受けながら数えて超えた所で 413（_counted と同じ答え）。
+    次の塊が BODY_WAIT 秒来なければ 408。上限は数 KB なので、受けた物はメモリに置いて、一つの塊でアプリに渡す。
+    FastAPI は本文を読む所の誤りを 400 に変えるので、受けるのを層の中で済ませる。
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or (limit := body_limit(scope["method"], scope["path"])) is None:
+            await self.app(scope, receive, send)
+            return
+        try:
+            declared = int(Headers(scope=scope).get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > limit:
+            await _error(413, "too_large", detail=[TOO_LARGE_BODY])(scope, receive, send)
+            return
+        chunks: list[bytes] = []
+        n = 0
+        while True:
+            try:
+                message = await asyncio.wait_for(receive(), BODY_WAIT)
+            except TimeoutError:
+                await _error(408, "timeout", detail=[SLOW])(scope, receive, send)
+                return
+            if message["type"] != "http.request":
+                return  # 相手が切った。答える先が無い
+            body = message.get("body", b"")
+            n += len(body)
+            if n > limit:
+                await _error(413, "too_large", detail=[TOO_LARGE_BODY])(scope, receive, send)
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+        whole = b"".join(chunks)
+        given = False
+
+        async def replay():
+            nonlocal given
+            if given:
+                return await receive()  # 後は切れた知らせだけ
+            given = True
+            return {"type": "http.request", "body": whole, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
 def _html(text: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(text, status_code=status, headers={"Content-Security-Policy": CSP})
 
@@ -307,8 +405,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     client = anthropic.AsyncAnthropic(api_key=settings.api_key, timeout=180.0) if settings.api_key else None
 
     app = FastAPI(title="seed", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(NoSniff)
+    app.add_middleware(BodyLimit)
+    app.add_middleware(NoSniff)  # 後に足した物が外側。上限の 413 と 408 にも nosniff が付く
     app.state.settings = settings
+
+    @app.exception_handler(SlowBody)
+    async def slow_body(request: Request, exc: SlowBody):
+        return _error(408, "timeout", detail=[SLOW])
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError):
+        """形の違う要求の 422。送った値（input）は入れない（検-058。公開の口の include_input=False と同じ形）。"""
+        errors = [{k: v for k, v in e.items() if k not in ("input", "url")} for e in exc.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+
     app.state.limits = limits
     app.state.client = client
     app.state.home_sessions = {}  # 家のサーバーの話す: (呼び名, 畑の道) → Claude Code の会話の id（メモリだけ）
@@ -836,7 +946,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """公開した人が、その id の今を見る（pending | returned | public | none）。
 
         招待コードは頭の x-seed-invite、公開の token は頭の x-seed-token（GET なので本文を持たない。URL に出さない）。
+        id の形（長さも）に合わない物は、在りえないので 404（長すぎる名でファイルを見て 500 にしない。検-062）。
         """
+        if not R.ID_RE.match(record_id):
+            return _error(404, "not_found")
         who = _invite(
             settings, request, request.headers.get("x-seed-invite"), "publish.state", detail=record_id[:80]
         )
@@ -1196,7 +1309,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _error(e.status, "connect_rejected", detail=e.reasons)
         except LimitReached as e:
             return _error(429, "limit", kind=e.kind, detail=["今日はここまで"])
-        await run_in_threadpool(P.rebuild, settings)  # 繋がりの数が静的な頁に出る
+        # 繋がりの数を静的な頁に出す作り直しは、C.connect が錠の中で済ませる（錠の外で二度目をしない。検-062）
         return {"count": n}
 
     @app.get("/index.json")

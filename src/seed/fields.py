@@ -15,6 +15,7 @@ fields/<名>/ で、今の畑は seed.toml の field。--field は、プロジ�
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -120,21 +121,65 @@ def save_fields(fl: Fields, path: Path | str | None = None) -> Path:
 
     在る一覧が読めない時は書かずに FieldsUnreadable（読めない一覧は load_fields が空として返すので、そのまま書くと
     足した一つだけが残り、前の名が全部消える。検-054）。一覧が無い時（初めて）は今まで通り書く。
+    畑の並びが前と同じ（切り替えだけ）なら、current の行だけを替え、本人の注釈の行と知らない鍵を残す（_with_current）。
+    畑を足す・替える時は、今まで通り決まった形で書き直す。
     """
     p = fields_path(path)
+    old_text: str | None = None
     try:
-        Fields.parse(p.read_text(encoding="utf-8"))
+        old_text = p.read_text(encoding="utf-8")
+        old = Fields.parse(old_text)
     except FileNotFoundError:
-        pass
+        old = None
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         raise FieldsUnreadable(
             f"{p} を読めない（{type(e).__name__}）ので、畑の一覧を書きません。ファイルを直してから、もう一度してください"
         ) from e
+    text = None
+    if old is not None and old_text is not None and old.fields == fl.fields:
+        # 切り替えだけ。本人の注釈と知らない鍵を残す（検-061 の 5）
+        text = _with_current(old_text, fl.current)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(fl.render(), encoding="utf-8")
+    tmp.write_text(fl.render() if text is None else text, encoding="utf-8")
     os.replace(tmp, p)
     return p
+
+
+# 上の段（最初の [表] より前）の current の行。値は TOML の一行の字（"…" か '…'）
+CURRENT_RE = re.compile(
+    r"""^(?P<head>[ \t]*current[ \t]*=[ \t]*)(?P<value>"(?:[^"\\\n]|\\.)*"|'[^'\n]*')(?P<tail>.*)$"""
+)
+TABLE_RE = re.compile(r"^[ \t]*\[")
+
+
+def _with_current(text: str, current: str) -> str | None:
+    """text の current の行の値だけを替えた文（行の後ろの注釈も残す）。current の行が無ければ、最初の [表] の前に足す。
+
+    替えた文を読み直し、current のほかが前と同じに読める時だけ返す。合わない（複数行の字の中など）時は None
+    （呼ぶ側は今まで通り決まった形で書く）。
+    """
+    if not current:
+        return None
+    lines = text.split("\n")
+    top = next((i for i, raw in enumerate(lines) if TABLE_RE.match(raw)), len(lines))
+    at = next((i for i in range(top) if CURRENT_RE.match(lines[i])), None)
+    if at is not None:
+        m = CURRENT_RE.match(lines[at])
+        lines[at] = f"{m['head']}{_toml_str(current)}{m['tail']}"
+    elif top < len(lines):
+        lines[top:top] = [f"current = {_toml_str(current)}", ""]
+    else:  # 表が無い。終わりの改行の前に足す
+        end = len(lines) - 1 if lines and lines[-1] == "" else len(lines)
+        lines[end:end] = [f"current = {_toml_str(current)}"]
+    new = "\n".join(lines)
+    try:
+        before, after = tomllib.loads(text), tomllib.loads(new)
+    except tomllib.TOMLDecodeError:
+        return None
+    before.pop("current", None)
+    got = after.pop("current", None)
+    return new if got == current and before == after else None
 
 
 def chosen(field: str | None = None, folder: str | None = None, path: Path | str | None = None) -> str | None:

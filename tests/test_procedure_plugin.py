@@ -72,7 +72,9 @@ def test_with_procedures(app, seedfolder):
     ctrls = P.build(app)
     boxes = [b for c in ctrls for b in walk(c) if isinstance(b, ft.Checkbox)]
     assert len(boxes) == len(procedure.CHECKLIST)
-    assert any(isinstance(b, ft.Markdown) and "applicant" in b.value for c in ctrls for b in walk(c))
+    assert any(  # 下書きは素の文で出す（検-069）
+        isinstance(b, ft.Text) and "applicant" in str(b.value) for c in ctrls for b in walk(c)
+    )
     spans = [sp for c in ctrls for b in walk(c) if isinstance(b, ft.Text) for sp in b.spans or []]
     assert len(spans) == len(procedure.SOURCES) - 1 and all(sp.url.startswith("https://") for sp in spans)
 

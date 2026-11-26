@@ -275,19 +275,22 @@ async def home_server(app: App) -> bool:
     return await asyncio.to_thread(client.is_home, app.settings.server)
 
 
-async def send_photos(app: App, paths: list[Path], text: str) -> None:
+async def send_photos(app: App, paths: list[Path], text: str) -> bool:
+    """写真を記録に取り込み、観察にして読む。取り込めたか（photos/ に写したか）を返す。"""
     # 家のサーバーへ送る時は、スマートフォンには読み用の小さな写しだけを残す（元は PC へ。seed.toml は変えない）
     home = await home_server(app)
     keep = "text" if home else app.settings.keep
+    imported = False
     try:
         rel = await asyncio.to_thread(photos.import_photos, app.folder, paths, keep)
+        imported = True
         obs = await asyncio.to_thread(photos.observation_for, app.folder, rel, app.lang)
     except photos.PhotoError as ex:
         say_error(app, ex)
-        return
+        return imported
     except (OSError, TimeoutError) as ex:
         say(app, str(ex))
-        return
+        return imported
     obs.kind = app.state.get("kind", "own")
     obs.ask = list(dict.fromkeys([*obs.ask, *LAND_ASKS]))  # 土と歴史はいつも聞く（流れの中で選ばせない）
     if text:
@@ -298,6 +301,7 @@ async def send_photos(app: App, paths: list[Path], text: str) -> None:
         app.state["just_read"] = app.folder.observation_path(obs).stem  # 読みが返った直後の例（§5.19）
     if obs.location and not app.folder.place_data():
         await place_data(app, quiet=True)  # 初めての位置の入った写真: 土地の成り立ちを調べておく（AI 無し）
+    return True
 
 
 async def send_words(app: App, text: str) -> None:
@@ -756,8 +760,10 @@ async def place_loose(app: App, text: str) -> bool:
     return True
 
 
-async def send(app: App, text: str, paths: list[Path] | None = None, as_example: bool = True) -> None:
-    """一番下の入力から送った物。待つ間は app.state["pending"] に置き、画面は読める。"""
+async def send(app: App, text: str, paths: list[Path] | None = None, as_example: bool = True) -> bool | None:
+    """一番下の入力から送った物。待つ間は app.state["pending"] に置き、画面は読める。
+
+    写真を送った時は、記録に取り込めたかを返す（send_photos）。言葉だけの時は None。"""
     text = (text or "").strip()
     paths = list(paths or [])
     if not text and not paths:
@@ -794,7 +800,7 @@ async def send(app: App, text: str, paths: list[Path] | None = None, as_example:
     app.state["pending"] = {"text": text, "photos": paths}
     app.refresh()
     try:
-        await send_photos(app, paths, text)
+        return await send_photos(app, paths, text)  # 写真を取り込めたか（end_capture が見る）
     finally:
         app.state.pop("pending", None)
         app.refresh()
@@ -1664,7 +1670,8 @@ IMG_ANY_RE = re.compile(
     r"""!\[([^\]]*)\]\(\s*(?:<([^>]*)>|([^)\s]*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
 )
 IMG_REF_RE = re.compile(r"!\[([^\]]*)\](?:\[[^\]]*\])?")
-REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S.*$", re.MULTILINE)
+# 定義の行。URL は `[名]:` と同じ行か、次の一行に書ける（CommonMark の形。次の行の形も外す。検-057）
+REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*(?:\n[ \t]*)?\S.*$", re.MULTILINE)
 HTML_IMG_RE = re.compile(r"<img\b[^>]*>?", re.IGNORECASE)
 MIN_STEM = 4  # これより短い名（1、2 など）は、文の中の数と取り違えるので写真の名として探さない
 
@@ -1729,8 +1736,11 @@ def reply_parts(text: str, folder: Folder, known: dict[str, Observation]) -> lis
     buf: list[str] = []
 
     def flush() -> None:
-        if any(x.strip() for x in buf):
-            parts.append(("text", "\n".join(buf).strip("\n")))
+        # 写真を抜いた後の字に、もう一度掃除を掛ける。抜いた所の前後（`!` と `[一言](外)` など）が、新しい絵の
+        # 書き方を作る事が在る（検-057）。残す写真はもう抜いたので、絵の書き方は全部、一言だけになる
+        block = plain_images("\n".join(buf), folder, {})
+        if block.strip():
+            parts.append(("text", block.strip("\n")))
         buf.clear()
 
     for line in text.splitlines():
@@ -1904,14 +1914,37 @@ def end_capture(app: App):
         app.state.pop("capture_parts", None)
         text = app.state.pop("capture_text", "")
         app.page.run_task(capture.send_pending_videos, app)  # 撮った動画は、カメラを出た時に PC へ
+        saved = True
         if paths:
-            await send(app, text, paths)  # 取り込みが済んでから、一時の場所を消す
+            saved = await send(app, text, paths) is not False  # 取り込みが済んでから、一時の場所を消す
         else:
             app.refresh()
+        keep_dir = False
+        if not saved and sess is not None:
+            # 取り込めなかった（円盤が一杯、形の違いなど）。Pictures/seed の写しが無い端末（iPhone）では、一時の
+            # 場所の物が唯一の写し。記録の中に移して残す。移せなければ一時の場所を消さない（検-061 の 3）
+            try:
+                dest = await asyncio.to_thread(sess.keep_unsaved, app.folder.photos)
+            except OSError:
+                keep_dir = True
+            else:
+                rel = dest.relative_to(app.folder.root).as_posix() + "/"
+                note_unsaved(app, app.t("capture_unsaved", path=rel))
+                app.refresh()
         if sess is not None:
-            sess.close()  # 消した物（一時のごみ箱）もここで本当に消える
+            sess.close(keep_dir)  # 消した物（一時のごみ箱）もここで本当に消える
 
     return done
+
+
+def note_unsaved(app: App, text: str) -> None:
+    """取り込めなかった誤りの文（send_photos が足した一番下の物）に、写真を残した事を添える。無ければ新しく言う。"""
+    items = talk_state(app)
+    last = items[-1] if items else None
+    if last is not None and last.get("who") == "claude" and last.get("text"):
+        last["text"] = f"{last['text']} {text}"
+    else:
+        say(app, text)
 
 
 # ---------------------------------------------------------------- この土地の成り立ち（AI 無し。land.py）

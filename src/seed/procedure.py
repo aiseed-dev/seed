@@ -2,17 +2,18 @@
 """手続きの下書き procedures/<slug>/（docs/記録の形.md §18）。今は nochi-3jo（農地法 3 条）だけ。
 
 AI（このコード）が書く物は全部下書きで、判定（許可が要る・要らない）は書かない。窓口（農業委員会）で決めてもらう。
-作り直すと下書きの行は置き換わり、本人の [x]、本人が書き換えた欄、本人が足した行は残る。
+作り直すと下書きの行は置き換わり、本人の [x]、本人が書き換えた欄、本人が足した行と見出しは残る。
 条文の本文は長く引かない。条番号と url と確認日だけ（skill/sources-law.md の A5〜A7）。
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .records import EMPTY, HEADING_RE, Folder, Plan
+from .records import EMPTY, HEADING_RE, Folder, Plan, write_atomic
 
 SLUG = "nochi-3jo"
 HEAD = "これは AI の下書きで、判定ではない。出す前に農業委員会で確かめる。"
@@ -199,16 +200,32 @@ def _sections(text: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def _own_lines(text: str, is_draft) -> list[str]:
-    """本人が足した行: 見出しの下の、下書きの行でも (none) でも空でもない行。頭の文は下書きなので入れない。"""
-    own = []
+def _own_lines(
+    text: str, is_draft, seed_titles: tuple[str, ...], seed_head: tuple[str, ...]
+) -> tuple[list[str], list[str]]:
+    """本人が足した物: (## Record の下に写す行, 本人が足した見出しごとの行)。
+
+    行は、見出しより前の行（seed の頭の文 seed_head でない物）、seed の見出し seed_titles の下の下書きでない行、
+    ## Record の下の行。空と (none) は入れない。seed の見出しでも Record でもない見出し（本人が足した物）は、
+    見出しごと二つ目に入れる（作り直すと ## Record の後ろに写る。検-061 の 2）。
+    """
+    own: list[str] = []
+    extra: list[str] = []
     for title, lines in _sections(text):
+        body = [raw for raw in lines if raw.strip() and raw.strip() != EMPTY]
         if not title:
-            continue
-        for raw in lines:
-            if raw.strip() and raw.strip() != EMPTY and not is_draft(raw):
-                own.append(raw)
-    return own
+            own += [raw for raw in body if raw.strip() not in seed_head]
+        elif title in seed_titles:
+            own += [raw for raw in body if not is_draft(raw)]
+        elif title == H_RECORD:
+            own += body
+        else:
+            extra += [f"## {title}", "", *body, ""] if body else [f"## {title}", ""]
+    return own, extra
+
+
+def _n_lines(extra: list[str]) -> int:
+    return sum(1 for raw in extra if raw.strip() and not HEADING_RE.match(raw))
 
 
 def _read(path: Path) -> str:
@@ -270,8 +287,19 @@ def fill(folder: Folder) -> dict[str, str]:
 # ---------------------------------------------------------------- 書く
 
 
-def _tail(own: list[str]) -> list[str]:
-    return ["", f"## {H_RECORD}", "", *(own or [EMPTY]), ""]
+def _tail(own: list[str], extra: list[str]) -> list[str]:
+    return ["", f"## {H_RECORD}", "", *(own or [EMPTY]), "", *extra]
+
+
+CHECKLIST_INTRO = "できた物に [x] を付ける。自分の行は ## Record に書く（作り直しても残る）。"
+DRAFT_INTRO = (
+    "申請書の事項（農地法施行規則 第十一条）に沿った欄。様式は農業委員会の物を使う。"
+    "「（下書き: …）」で終わる欄と「（本人が書く）」の欄は作り直すと置き換わり、書き換えた欄は残る。"
+)
+SOURCES_INTRO = "引いた条文の url と確認日。条文は e-Gov 法令検索で読む。"
+# draft.md の欄に、前に seed が書いた文の覚え（key → 文）。作り直す時、今の欄の文がこれと違えば、「（下書き: …）」で
+# 終わっていても本人が直した物として残す（検-061 の 2）。点で始まるので、手続きの画面の三つのファイルには入らない
+DRAFTED_FILE = ".drafted.json"
 
 
 def render_checklist(old: str) -> tuple[str, int, int]:
@@ -281,68 +309,94 @@ def render_checklist(old: str) -> tuple[str, int, int]:
         m = CHECK_RE.match(raw)
         if m and m["key"] in keys and m["mark"] in "xX":
             checked.add(m["key"])
-    own = _own_lines(old, lambda raw: bool((m := CHECK_RE.match(raw)) and m["key"] in keys))
-    lines = [
-        HEAD,
-        "できた物に [x] を付ける。自分の行は ## Record に書く（作り直しても残る）。",
-        "",
-        f"## {H_CHECKLIST}",
-        "",
-    ]
+    own, extra = _own_lines(
+        old,
+        lambda raw: bool((m := CHECK_RE.match(raw)) and m["key"] in keys),
+        (H_CHECKLIST,),
+        (HEAD, CHECKLIST_INTRO),
+    )
+    lines = [HEAD, CHECKLIST_INTRO, "", f"## {H_CHECKLIST}", ""]
     for key, text in CHECKLIST:
         lines.append(f"- [{'x' if key in checked else ' '}] {key}: {text}")
-    return "\n".join(lines + _tail(own)), len(checked), len(own)
+    return "\n".join(lines + _tail(own, extra)), len(checked), len(own) + _n_lines(extra)
 
 
-def render_draft(old: str, filled: dict[str, str]) -> tuple[str, int]:
+def render_draft(
+    old: str, filled: dict[str, str], wrote: dict[str, str] | None = None
+) -> tuple[str, int, dict[str, str]]:
+    """draft.md の文、残した本人の行の数、seed が今書いた欄（key → 文。DRAFTED_FILE に覚える）。
+
+    wrote は前に seed が書いた欄の覚え。在れば、今の欄の文が覚えと同じ時だけ seed の文として置き換える。
+    無ければ（前の版で作った下書き）、今まで通り「（下書き: …）」で終わる欄を置き換える。
+    """
     keys = {k for k, _ in FIELDS}
     kept: dict[str, str] = {}
     for raw in old.splitlines():
         m = FIELD_RE.match(raw)
         if m and m["key"] in keys:
             v = m["value"].strip()
-            if v and v != SELF and not DRAFT_MARK_RE.search(v):
+            if not v or v == SELF:
+                continue
+            ours = DRAFT_MARK_RE.search(v) if wrote is None else wrote.get(m["key"]) == v
+            if not ours:
                 kept[m["key"]] = v  # 本人が書き換えた欄
-    own = _own_lines(old, lambda raw: bool((m := FIELD_RE.match(raw)) and m["key"] in keys))
-    lines = [
-        HEAD,
-        (
-            "申請書の事項（農地法施行規則 第十一条）に沿った欄。様式は農業委員会の物を使う。"
-            "「（下書き: …）」で終わる欄と「（本人が書く）」の欄は作り直すと置き換わり、書き換えた欄は残る。"
-        ),
-        "",
-        f"## {H_DRAFT}",
-        "",
-    ]
+    own, extra = _own_lines(
+        old,
+        lambda raw: bool((m := FIELD_RE.match(raw)) and m["key"] in keys),
+        (H_DRAFT,),
+        (HEAD, DRAFT_INTRO),
+    )
+    lines = [HEAD, DRAFT_INTRO, "", f"## {H_DRAFT}", ""]
+    now: dict[str, str] = {}
     for key, label in FIELDS:
-        lines.append(f"- {key}: {label} = {kept.get(key) or filled.get(key) or SELF}")
-    return "\n".join(lines + _tail(own)), len(own)
+        value = kept.get(key) or filled.get(key) or SELF
+        if key not in kept and filled.get(key):
+            now[key] = value.strip()
+        lines.append(f"- {key}: {label} = {value}")
+    return "\n".join(lines + _tail(own, extra)), len(own) + _n_lines(extra), now
 
 
 def render_sources(old: str) -> tuple[str, int]:
     keys = {k for k, _ in SOURCES}
-    own = _own_lines(old, lambda raw: bool((m := SOURCE_RE.match(raw)) and m["key"] in keys))
+    own, extra = _own_lines(
+        old,
+        lambda raw: bool((m := SOURCE_RE.match(raw)) and m["key"] in keys),
+        (H_DATA,),
+        (HEAD, SOURCES_INTRO),
+    )
     lines = [
         HEAD,
-        "引いた条文の url と確認日。条文は e-Gov 法令検索で読む。",
+        SOURCES_INTRO,
         "",
         f"## {H_DATA}",
         "",
         *(f"- {key}: {text}" for key, text in SOURCES),
     ]
-    return "\n".join(lines + _tail(own)), len(own)
+    return "\n".join(lines + _tail(own, extra)), len(own) + _n_lines(extra)
+
+
+def _read_drafted(path: Path) -> dict[str, str] | None:
+    """前に seed が書いた欄の覚え。無い・読めない時は None（今まで通りの見分け方に戻る）。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def nochi_3jo(folder: Folder) -> Result:
-    """procedures/nochi-3jo/ の三つを書く（作り直す）。"""
+    """procedures/nochi-3jo/ の三つを書く（作り直す）。draft.md に書いた欄は DRAFTED_FILE に覚える。"""
     out = folder.root / "procedures" / SLUG
     out.mkdir(parents=True, exist_ok=True)
     filled = fill(folder)
     check, n_checked, own1 = render_checklist(_read(out / "checklist.md"))
-    draft, own2 = render_draft(_read(out / "draft.md"), filled)
+    draft, own2, wrote = render_draft(_read(out / "draft.md"), filled, _read_drafted(out / DRAFTED_FILE))
     sources, own3 = render_sources(_read(out / "sources.md"))
     (out / "checklist.md").write_text(check, encoding="utf-8")
     (out / "draft.md").write_text(draft, encoding="utf-8")
+    write_atomic(out / DRAFTED_FILE, json.dumps(wrote, ensure_ascii=False, indent=1) + "\n")
     (out / "sources.md").write_text(sources, encoding="utf-8")
     return Result(out, sorted(filled), n_checked, own1 + own2 + own3)
 

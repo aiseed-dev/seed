@@ -163,7 +163,10 @@ def render_invoice(
 def write_invoice(
     root: Path, texts: dict[str, str], name: str, to: str, month: str, today: str | None = None
 ) -> tuple[Path, list[Entry]]:
-    """ledger.md から請求書の下書きを書く。行が無ければ LedgerError（何も書かない）。"""
+    """ledger.md から請求書の下書きを書き、(書いた道, 行) を返す。行が無ければ LedgerError（何も書かない）。
+
+    同じ日・同じ相手の下書きが在れば、invoice-<日>-<相手>-2.md、-3.md … に書く（在る物は触らない）。
+    """
     today = today or dt.date.today().isoformat()
     to = plain(to)
     if not to:
@@ -171,7 +174,17 @@ def write_invoice(
     items = invoice_items(read_entries(ledger_path(root)), to, month)
     if not items:
         raise LedgerError("invoice_no_items", to=to, month=month)
-    path = invoice_path(root, to, today)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_invoice(texts, name, to, month, today, items), encoding="utf-8")
-    return path, items
+    first = invoice_path(root, to, today)
+    first.parent.mkdir(parents=True, exist_ok=True)
+    text = render_invoice(texts, name, to, month, today, items)
+    # 在る下書きは上書きしない（本人が宛名や振込先を足しているかもしれない。検-061 の 1）。動画の名と同じく -2、-3 を付ける。
+    # "x" で開くので、確かめた後に別の物が同じ名で作っても上書きしない
+    path, n = first, 1
+    while True:
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            return path, items
+        except FileExistsError:
+            n += 1
+            path = first.with_name(f"{first.stem}-{n}{first.suffix}")

@@ -20,6 +20,9 @@ from .prompts import clean_text
 
 CACHE_SECONDS = 24 * 3600
 WALL_SECONDS = 40  # 一回の照会に待つ長さ。遅い元は落とす
+# 届かなかった元を引き直すまでの間。その間は覚えた答え（「届かなかった」の行）を返す。外の元が答えずに止まっている間、
+# 同じ座標の照会のたびに WALL_SECONDS 待たせないため（検-067 の 2）
+RETRY_SECONDS = 10 * 60
 # (seed.sources の名前, data 行の key, 日本だけか)。周りの岩（rocks_jp）と地質図カタログ（sheet_jp）は
 # 一回に何十も問い合わせるので使わない。Wikipedia の近くの記事も数が多いので使わない
 USED = (
@@ -38,9 +41,9 @@ USED = (
 )
 JP_BOX = (20.0, 46.0, 122.0, 154.0)  # 日本の照会元を使う範囲（緯度、経度のおおよその箱）
 # 箱には朝鮮半島なども入る。日本の照会元のうち、日本の中でだけ値を返す物（住所、筆、日本の標高、地形分類、
-# シームレス地質図、日本土壌インベントリー）が、どれも「ここには無い」と答えたら、世界の資料を足す（検-050）。
+# シームレス地質図、日本土壌インベントリー）の届いた物が、どれも「ここには無い」と答えたら、世界の資料を足す（検-050）。
 # 値は、その元が「無い」と言う時の文（sources/jp.py の行の枠）。data の行で、これを含まない物が一つ在れば日本の中。
-# どれも届かなかった時は、日本の外とは見ない（_outside_japan）。
+# 芯は住所の元。住所の元が届いて「無い」と答えなかった時は、日本の外とは見ない（_outside_japan）。
 # 活断層図とハザードの「外にある」「地図が無い」は、日本の中でも出るので見ない
 JP_NONE = {
     "address_jp": ("Address: none at this point",),
@@ -61,8 +64,8 @@ NOT_REACHED_TEXT = {
 FN_LINE_RE = re.compile(r"^- `(?P<kind>data|reference)` (?P<text>.+?)\s+— (?P<src>.+)$")
 URL_TAIL_RE = re.compile(r",?\s*https?://\S+$")
 
-# 座標の鍵 → (覚えた時, 元ごとの答え, 元の名 → 出典名)
-_cache: dict[tuple[float, float], tuple[float, dict, dict[str, str]]] = {}
+# 座標の鍵 → (覚えた時, 元ごとの答え, 元の名 → 出典名, 前に引いた時)
+_cache: dict[tuple[float, float], tuple[float, dict, dict[str, str], float]] = {}
 _lock = threading.Lock()
 
 
@@ -115,22 +118,28 @@ def _run(
     return out
 
 
-def _outside_japan(got: dict[tuple[str, str], list | None]) -> bool:
-    """箱の中でも日本の外と見るか。見分けに使う元（JP_NONE）の少なくとも一つが届き、届いた物のどれも
-    日本の中でだけ出る値（住所、筆など）を返さなかった時だけ True。
+def _says_none(name: str, lines: list) -> bool:
+    """元の行に「ここには無い」の data 行が在るか。"""
+    return any(s.lstrip().startswith("- `data`") and any(w in s for w in JP_NONE[name]) for s in lines)
 
-    見分けに使う元がどれも届かなかった時（網が切れた、時間切れ）は False（世界の資料を足さない。届かなかった
-    行だけが出て、次の照会で引き直す）。
+
+def _outside_japan(got: dict[tuple[str, str], list | None]) -> bool:
+    """箱の中でも日本の外と見るか。芯は住所の元（国土地理院の逆ジオコーダ）: 住所の元が届いて「ここには無い」と答え、
+    ほかの見分けに使う元（JP_NONE）の届いた物のどれも、日本の中でだけ出る値（筆、標高など）を返さなかった時だけ True。
+
+    住所の元が届かなかった時（網が切れた、時間切れ）は、ほかの元が「無い」と答えていても False（筆の元は、日本の中でも
+    畑でない所では「無い」と答える。検-050 の残り）。世界の資料は足さず、届かなかった行だけが出て、後で引き直す。
     """
-    reached = False
+    address = got.get(("address_jp", "place_name"))
+    if address is None or not _says_none("address_jp", address):
+        return False
     for (name, _key), lines in got.items():
         if name not in JP_NONE or lines is None:
             continue
-        reached = True
         for s in lines:
             if s.lstrip().startswith("- `data`") and not any(w in s for w in JP_NONE[name]):
                 return False
-    return reached
+    return True
 
 
 Got = dict[tuple[str, str], tuple[str, list | None]]  # (名, key) → (引いた日, 元の行。届かなければ None)
@@ -187,28 +196,33 @@ def _ordered(got: Got, names: dict[str, str]) -> list[tuple[str, str, str, str]]
 def data_lines(lat: float, lon: float, language: str = "en") -> list[R.Line]:
     """座標 → 本人の言語の data 行。照会の部品が無ければ []。同じ 3 桁の座標は 24 時間使い回す。
 
-    覚えるのは元ごとの答え。届かなかった元は、次の照会で、その元だけを引き直す（その時だけの事が多い。
-    一日「調べていない」のままにしない）。届いた元の答えは、24 時間、覚えた物を使う。
+    覚えるのは元ごとの答え。届かなかった元は、前に引いた時から RETRY_SECONDS たった後の照会で、その元だけを
+    引き直す（その時だけの事が多い。一日「調べていない」のままにしない。間の内は覚えた答えを返す）。届いた元の答えは、
+    24 時間、覚えた物を使う。
     """
     k = (round(float(lat), 3), round(float(lon), 3))
     now = time.monotonic()
+    retry = False
     with _lock:
         hit = _cache.get(k)
         if not (hit and now - hit[0] < CACHE_SECONDS):
             hit = None
-            for old in [c for c, (t, _, _) in _cache.items() if now - t >= CACHE_SECONDS]:
+            for old in [c for c, (t, *_) in _cache.items() if now - t >= CACHE_SECONDS]:
                 del _cache[old]
+        elif any(lines is None for _, lines in hit[1].values()) and now - hit[3] >= RETRY_SECONDS:
+            retry = True
+            _cache[k] = (*hit[:3], now)  # 引き直す前に時を覚える（同じ時に来たほかの照会は引き直さない）
     if hit is None:
         got, names = _fetch(*k)
         with _lock:
-            _cache[k] = (now, got, names)
+            _cache[k] = (now, got, names, now)
     else:
-        t, got, names = hit
-        if any(lines is None for _, lines in got.values()):
+        t, got, names, _tried = hit
+        if retry:
             got, more = _fetch(*k, have=got)
             names = {**names, **more}
             with _lock:
-                _cache[k] = (t, got, names)  # 覚えた時は前のまま（届いた元の 24 時間は延ばさない）
+                _cache[k] = (t, got, names, now)  # 覚えた時は前のまま（届いた元の 24 時間は延ばさない）
     out = [
         not_reached(key, src, day, language) if s == NOT_REACHED else to_line(key, s, src, day, language)
         for key, s, src, day in _ordered(got, names)

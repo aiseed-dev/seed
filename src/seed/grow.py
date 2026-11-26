@@ -28,7 +28,7 @@ PREFIX_CHARS = 30  # from.text はこの字数（空白を詰めて）以上か�
 PREFIX_MIN = 8  # 行が一つに決まっても、これより短い from.text は受けない（行がそれより短ければ行の全部）
 STATES = ("uncut", "cut", "sown", "ridge", "bare")
 MARK_KINDS = ("pool", "hole", "probe")
-WHEN_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+WHEN_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\Z")  # $ は終わりの改行一つを通す（検-010、検-067 の 3）
 COORD_RE = re.compile(
     r"-?\d{1,3}\.\d{4,}"
 )  # 座標らしい数（小数 4 桁以上）。prompt に入っていれば prompt を、negative なら negative を落とす

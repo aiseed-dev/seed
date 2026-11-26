@@ -695,6 +695,12 @@ HOME_LIMITS = {
     "SEED_DAILY_TALKS": "1000",
     "SEED_PER_TOKEN_TALKS": "500",
 }
+# 家のサーバーの繋ぎ（検-065）。uvicorn 0.54 を読んで確かめた事: limit_concurrency は、開いた繋ぎ（何も送らない物も
+# 数える）か走っている要求がこの数に達すると、新しい要求に 503 を返す（開けるファイルを使い切らない。止まった繋ぎが
+# この数だけ在る間は、ほかの要求も 503 になる）。timeout_keep_alive は、答えを返した後に次の要求を待つ長さ。
+# 何も送らない繋ぎと、頭の行の途中で止めた繋ぎを時間で切る引数は、この版の uvicorn に無い（繋いだ時に時計を始めない）
+HOME_LIMIT_CONCURRENCY = 64
+HOME_KEEP_ALIVE_S = 5
 
 
 def cmd_passkey(st: Settings, args) -> int:
@@ -835,7 +841,14 @@ def cmd_home(st: Settings, args) -> int:
     if local.available() is None:
         _err(s("home_no_claude", lg))
     sys.stdout.flush()  # uvicorn は戻らないので、ここまでの案内を先に出す（端末でない時も）
-    uvicorn.run(server_main.create_app(), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(
+        server_main.create_app(),
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        limit_concurrency=HOME_LIMIT_CONCURRENCY,
+        timeout_keep_alive=HOME_KEEP_ALIVE_S,
+    )
     return 0
 
 
@@ -923,11 +936,54 @@ def _sending_line(st: Settings, folder: Folder, obs: Observation, lg: str) -> st
     return s(key, lg, host=host, n=len(obs.photos), coord=more)
 
 
+def _front_fits(n: int, language: str) -> bool:
+    """写真 n 枚の観察の前書きが、書ける大きさ（records.FRONT_MAX）に収まるか。
+
+    写真の道は長めの形（photos/<日>/<時刻>-<番号>.jpg）で、座標、照会の日、読んだモデル、候補、知りたいこと全部も
+    入れて、records.render_front で確かめる（書く時と同じ確かめ）。
+    """
+    from .records import render_front
+
+    probe = Observation(
+        date="2000-01-01",
+        time="00:00:00",
+        language=language,
+        photos=[f"photos/2000-01-01/000000-{i}.jpg" for i in range(1, n + 1)],
+        location={"center": [-89.123456, -179.123456], "points": n, "extent_m": 99999},
+        lookup="2000-01-01",
+        model="m" * 64,
+        kind="candidate",
+        ask=list(ASKS),
+    )
+    try:
+        render_front(probe.front())
+    except ValueError:
+        return False
+    return True
+
+
+def photos_that_fit(language: str, most: int = 100_000) -> int:
+    """一つの観察に入る写真の数（_front_fits が真の一番大きい数。most まで）。"""
+    lo, hi = 0, most
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _front_fits(mid, language):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def cmd_observe(st: Settings, args) -> int:
     from . import photos
     from .client import ClientError
 
     folder, lg = st.records, st.language
+    if not _front_fits(len(args.photos), lg):
+        # 写真の道は全部前書きに入る。収まらないと観察を書けず、写した写真がどの観察にも属さずに残るので、
+        # 写す前に止める（検-067 の 1）
+        _err(s("observe_too_many_photos", lg, n=len(args.photos), max=photos_that_fit(lg, len(args.photos))))
+        return 1
     try:
         obs = ingest(folder, args.photos, st.keep, lg)
     except photos.PhotoError as e:

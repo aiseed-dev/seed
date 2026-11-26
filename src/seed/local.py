@@ -385,9 +385,44 @@ def plan_prompt(folder: Folder, plan: R.Plan, observations: list[Observation], c
     return "\n".join(lines) + "\n"
 
 
+def reach_dirs(cwd: Path) -> list[str]:
+    """--restricted の下で、写真の道に Read が届くように足す作業のフォルダー（--add-dir）。普通のフォルダーでは []。
+
+    --restricted は、ファイルの道具を作業のフォルダー（cwd と --add-dir）の中に限る（claude --help）。cwd は記録の
+    フォルダーで、依頼の文の写真の道は photos.in_folder の形（記録のフォルダーの道を、symlink を解かずに繋いだ物）。
+    - 記録のフォルダーそのものが symlink の時、子の作業のフォルダーは解いた先になり、依頼の文の道は解く前の名なので、
+      解く前の名を足す。
+    - photos/ が別の盤への symlink の時（本人がそう置く形。photos.in_folder）、写真の本物はフォルダーの外なので、
+      解いた先を足す。
+    どちらも、記録のフォルダーと写真のほかへは広げない。
+    """
+    out: list[str] = []
+    lexical = os.path.abspath(cwd)
+    real = os.path.realpath(cwd)
+    if lexical != real:
+        out.append(lexical)
+    shots = os.path.realpath(os.path.join(lexical, "photos"))
+    if os.path.isdir(shots) and os.path.commonpath([real, shots]) != real:
+        out.append(shots)
+    return out
+
+
 def _command(
-    exe: str, user: str, system: str, schema: dict, model: str | None, effort: str | None
+    exe: str,
+    user: str,
+    system: str,
+    schema: dict,
+    model: str | None,
+    effort: str | None,
+    *,
+    cwd: Path | None = None,
 ) -> list[str]:
+    """読みの claude の引数（読み、計画、計画の絵、絵の確かめ、ask の全部）。
+
+    話す（talk_command）と同じく --restricted と --permission-mode dontAsk。Read を作業のフォルダー（cwd = 記録の
+    フォルダー。reach_dirs の --add-dir）の中に限り、許していない道具は聞かずに断る（検-068）。手引きは
+    --system-prompt-file で渡し、claude が自分で読む（Read の道具は使わない。一時のファイルはフォルダーの外でよい）。
+    """
     cmd = [
         exe,
         "-p",
@@ -397,8 +432,15 @@ def _command(
         "json",
         "--json-schema",
         json.dumps(schema, ensure_ascii=False),
+        "--restricted",
+    ]
+    for d in reach_dirs(cwd) if cwd is not None else []:
+        cmd += ["--add-dir", d]
+    cmd += [
         "--tools",
         "Read",
+        "--permission-mode",
+        "dontAsk",
         "--allowedTools",
         "Read",
         "--no-session-persistence",
@@ -458,7 +500,7 @@ def plan(
             continue
     user = plan_prompt(folder, plan, observations, cut)
     keys = CUT_KEYS if cut else R.PLAN_KEYS
-    cmd = _command(exe, user, system, schema_for(keys), model, effort)
+    cmd = _command(exe, user, system, schema_for(keys), model, effort, cwd=folder.root)
     data = _run(cmd, folder.root, timeout)
     _check(data)
     return _reading(data, model, R.PLAN_KEYS)
@@ -483,7 +525,7 @@ def read(
     system = system_prompt(folder)
     prev = folder.previous_observation(obs)
     user = prompt(folder, obs, prev)
-    cmd = _command(exe, user, system, schema_for(keys), model, effort)
+    cmd = _command(exe, user, system, schema_for(keys), model, effort, cwd=folder.root)
     data = _run(cmd, folder.root, timeout)
     if raw_dir is not None:
         write_raw(raw_dir, folder, obs, system, user, cmd, data)
@@ -507,7 +549,7 @@ def ask(
     exe = available()
     if exe is None:
         raise LocalError("local_missing", "claude not found")
-    cmd = _command(exe, user, system, schema, model, effort)
+    cmd = _command(exe, user, system, schema, model, effort, cwd=folder.root)
     data = _run(cmd, folder.root, timeout)
     _check(data)
     payload = _payload(data)
@@ -658,7 +700,7 @@ def grow(
         except (ValueError, TypeError, yaml.YAMLError):  # 読めない一つは外す（錨・別名、大きすぎる前書き）
             continue
     user = grow_prompt(folder, plan, observations, max_scenes)
-    cmd = _command(exe, user, system, grow_schema(max_scenes), model, effort)
+    cmd = _command(exe, user, system, grow_schema(max_scenes), model, effort, cwd=folder.root)
     data = _run(cmd, folder.root, timeout)
     _check(data)
     payload = _payload(data)
@@ -731,7 +773,7 @@ def grow_check(
         "You check an illustration against a farm scenario. Answer only with the JSON schema. "
         "List things in the picture that are not in the scenario."
     )
-    cmd = _command(exe, grow_check_prompt(image, scene), system, grow_check_schema(), model, "low")
+    cmd = _command(exe, grow_check_prompt(image, scene), system, grow_check_schema(), model, "low", cwd=cwd)
     data = _run(cmd, cwd, timeout)
     _check(data)
     payload = _payload(data)

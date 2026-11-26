@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 MOBILE = (ft.PagePlatform.IOS, ft.PagePlatform.ANDROID)
 MAX_SHOTS = 6  # 一度の観察の写真の数（選ぶ時と同じ）
 TRASH = ".seed-trash"  # 消した物を、カメラを出るまで置く所（元のファイルの横）
+UNSAVED = ".unsaved"  # photos/ の下の、取り込めなかった撮ったばかりの写真の置き場（検-061 の 3）
 POSITION_WAIT_S = 10
 THUMB = 96
 
@@ -180,9 +181,30 @@ class Session:
         """観察にする写真（動画は入らない）。"""
         return [s.path for s in self.photos()]
 
-    def close(self) -> None:
-        """カメラを出る時。一時の写真と、消した物（ごみ箱）を本当に消す。"""
-        shutil.rmtree(self.dir, ignore_errors=True)
+    def keep_unsaved(self, photos_dir: Path, now: dt.datetime | None = None) -> Path:
+        """取り込めなかった写真を <photos_dir>/.unsaved/<日時>/ に移し、その場所を返す（検-061 の 3）。
+
+        移せない時は OSError。移した物はそこに、移せなかった物は一時の場所に残る。
+        """
+        now = now or dt.datetime.now()
+        base = photos_dir / UNSAVED
+        name = now.strftime("%Y-%m-%d-%H%M%S")
+        dest, n = base / name, 1
+        while dest.exists():
+            n += 1
+            dest = base / f"{name}-{n}"
+        dest.mkdir(parents=True)
+        for p in self.paths():
+            shutil.move(str(p), str(dest / p.name))  # 一時の場所は別の円盤のこともある
+        return dest
+
+    def close(self, keep_dir: bool = False) -> None:
+        """カメラを出る時。一時の写真と、消した物（ごみ箱）を本当に消す。
+
+        keep_dir は、写真を記録に移せなかった時。一時の場所は消さずに残す（消した物は消す）。
+        """
+        if not keep_dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
         for b in self.bins:
             shutil.rmtree(b, ignore_errors=True)
         self.bins.clear()

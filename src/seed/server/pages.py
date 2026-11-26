@@ -16,6 +16,8 @@ import re
 import shutil
 from pathlib import Path
 
+import yaml
+
 from .. import identify, index, lang, local
 from .. import records as R
 from .settings import Settings
@@ -473,17 +475,23 @@ def write_site(settings: Settings) -> Path:
     if settings.home is None:  # 家のサーバーにはパスキーの頁を置かない
         _write_login(site, login)
     keep: set[str] = set()
+    # 一件ずつ。読めない物（読む許しが無い、指す先の無い繋ぎ、フォルダーが *.md の名、前書きが壊れている）は
+    # ログに名と型だけ書いて飛ばし、下の消す所まで必ず行く（一件で止まると、取り下げた頁が残る。検-060）
     for path in sorted(settings.public_dir.glob("*.md")):
         try:
             pub = R.Public.read(path)
+            if not showable(pub):
+                continue
+            n = index.count_connections(settings.connections_dir, pub.id)
+            page = record_html(pub, n, login)
+            (site / "p" / f"{pub.id}.html").write_text(page, encoding="utf-8", newline="\n")
+            shutil.copyfile(path, site / "public" / path.name)
+            _copy_photos(settings.public_dir / "photos" / pub.id, site / "photos" / pub.id, pub.photo_names())
         except (ValueError, TypeError, KeyError):
             continue
-        if not showable(pub):
+        except (OSError, yaml.YAMLError) as e:
+            log.warning("静的サイト: %s を飛ばした（%s）", path.name, type(e).__name__)
             continue
-        n = index.count_connections(settings.connections_dir, pub.id)
-        (site / "p" / f"{pub.id}.html").write_text(record_html(pub, n, login), encoding="utf-8", newline="\n")
-        shutil.copyfile(path, site / "public" / path.name)
-        _copy_photos(settings.public_dir / "photos" / pub.id, site / "photos" / pub.id, pub.photo_names())
         keep.add(pub.id)
     for old in (site / "p").glob("*.html"):
         if old.stem not in keep:

@@ -17,6 +17,7 @@ ICON = "CHECKLIST"
 
 STEP_RE = re.compile(r"^### (?P<n>[〇一二三四五六七八九十]+) (?P<title>.+?)\s*$")
 URL_RE = re.compile(r"https?://[^\s）]+")
+EGOV = "https://laws.e-gov.go.jp/"  # 出典で押せる字にする行き先（e-Gov 法令検索）。ほかは押せない字で出す（検-069）
 
 
 def chapter(folder) -> Path | None:
@@ -53,18 +54,23 @@ def road(folder) -> list[tuple[str, str]]:
 
 
 def sources(folder, slug: str) -> list[tuple[str, str]]:
-    """sources.md の出典の行から（名、url）。"""
+    """sources.md の出典の行から（名、url）。行は procedure.SOURCES に在る key の物だけ。
+
+    url は e-Gov 法令検索の物だけ。ほかの行き先の行は、url を空にして返す（押せない字で出す。検-069）。
+    """
     path = folder.root / "procedures" / slug / "sources.md"
     if not path.is_file():
         return []
+    keys = {k for k, _ in procedure.SOURCES}
     out = []
     for raw in path.read_text(encoding="utf-8").splitlines():
-        if not procedure.SOURCE_RE.match(raw):
+        km = procedure.SOURCE_RE.match(raw)
+        if not km or km["key"] not in keys:
             continue
         m = URL_RE.search(raw)
         if m:
             name = raw.split(": ", 1)[1].split(" ")[0]
-            out.append((name, m.group(0)))
+            out.append((name, m.group(0) if m.group(0).startswith(EGOV) else ""))
     return out
 
 
@@ -134,9 +140,14 @@ def build(app) -> list[ft.Control]:
     out.append(theme.subheading(t("procedure_checklist")))
     out += [check_row(app, folder, k, d, text, src) for k, d, text, src in items(folder, slug)]
     out.append(theme.subheading(t("procedure_draft")))
-    out.append(ft.Markdown(draft_text(folder, slug), selectable=True))
+    # 素の文で出す（公開の下書きと同じ）。欄は照会の答えや話すの Claude からも埋まるので、Markdown の絵や
+    # リンクにしない（検-069）
+    out.append(theme.mono(draft_text(folder, slug)))
     out.append(theme.subheading(t("procedure_sources")))
     for name, url in sources(folder, slug):
-        out.append(ft.Text(spans=[ft.TextSpan(name, url=url)], size=theme.BODY_SIZE))
+        if url:
+            out.append(ft.Text(spans=[ft.TextSpan(name, url=url)], size=theme.BODY_SIZE))
+        else:
+            out.append(ft.Text(name, size=theme.BODY_SIZE))
     out.append(theme.muted(t("procedure_note")))
     return out

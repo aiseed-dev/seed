@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1039,7 +1040,9 @@ class Hypotheses:
         return [l for l in self.lines if l.verdict != "wrong"]
 
     def set_expect(self, lines: list[Line], model: str) -> None:
-        self.expect = [l for l in lines if CHECK_KEY_RE.match(l.key)]
+        """seed が書く見込み（h<数> の行）を lines で置き換える。本人が ## Expect に書いたほかの行は、後ろにそのまま残す。"""
+        mine = [l for l in self.expect if not CHECK_KEY_RE.match(l.key)]
+        self.expect = [l for l in lines if CHECK_KEY_RE.match(l.key)] + mine
         self.model = model
 
 
@@ -1101,7 +1104,9 @@ PUBLIC_KEYS = (
     "observations",
 )
 PUBLIC_REQUIRED = ("id", "place", "since", "name", "word")
-ID_RE = re.compile(r"^[a-z0-9-]+\Z")
+# 記録の id。長さにも上限（名が長すぎるとファイルの名にできず、開く所が 500 になる。検-062）。今の id は 30 字に満たない
+ID_MAX = 64
+ID_RE = re.compile(rf"^[a-z0-9-]{{1,{ID_MAX}}}\Z")
 WORD_MAX = 200
 # 個人情報の形。公開ファイルの文にあれば止める
 # メールの形は、名の頭の前に名の字が無い所からだけ始める（同じ字の長い並びで、始めの位置ごとに読み直して二乗にならない）
@@ -1200,7 +1205,7 @@ class Public:
         """仕様に合わない所を文で返す。空なら通る。サーバーも同じ検査をする。"""
         bad = []
         if not ID_RE.match(self.id):
-            bad.append("id は [a-z0-9-]+")
+            bad.append(f"id は [a-z0-9-] の {ID_MAX} 字まで")
         if not DATE_RE.match(self.since):
             bad.append("since は YYYY-MM-DD")
         if not self.place.strip():
@@ -1232,8 +1237,12 @@ class Public:
         text = self.render()
         if HTML_RE.search(text):
             bad.append("HTML は書かない")
-        if PERSONAL_RE.search(text):
+        # 電話と座標は、全角の数字と記号を NFKC で半角に揃えてから見る。座標は度・分・秒の書き方も（検-062）
+        flat = unicodedata.normalize("NFKC", text)
+        if PERSONAL_RE.search(flat):
             bad.append("電話、メール、郵便番号の形の文がある")
+        if fine_coords(flat) or DMS_RE.search(flat):
+            bad.append("細かい座標の形の文がある（座標は前書きの coord に、小数 2 桁まで）")
         return bad
 
     @classmethod
@@ -1311,6 +1320,14 @@ def coarse_coord(center: list[float]) -> list[float]:
 # 間の空白は戻らない量の指定（\s*+、Python 3.11 から）。戻ると、長い空白で二乗に遅くなる
 FINE_COORD_RE = re.compile(
     r"(?<![\d.])(?P<lat>[-+]?\d{1,2}\.\d{3,})\s*+[,，、/]?\s*+(?P<lon>[-+]?\d{1,3}\.\d{3,})(?![\d.])"
+)
+
+
+# 度・分・秒の書き方（北緯34度04分12.4秒、34°04'12.4"、34°04′12″）。秒まで在れば約 30 m で、小数 3 桁より細かい。
+# 分までの物（34度04分、約 2 km）は通す。NFKC で揃えた文に使う（″ は ′′ に、全角の数字は半角になる）。
+# 量の指定は戻らない形（\s*+、\d++）。長い数字の並びで二乗に遅くならない
+DMS_RE = re.compile(
+    r"(?<!\d)\d{1,3}\s*+(?:度|°)\s*+\d{1,2}\s*+(?:分|['′’])\s*+\d{1,2}(?:\.\d++)?\s*+(?:秒|[\"″”]|′′|''|’’)"
 )
 
 

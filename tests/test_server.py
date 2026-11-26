@@ -415,6 +415,7 @@ seen: list[int] = []
 
 def test_lookup_lines_cache_and_failures(monkeypatch):
     monkeypatch.setattr(L, "_load", fake_sources)
+    monkeypatch.setattr(L, "RETRY_SECONDS", 0)  # 引き直しの間（検-067 の 2）は test_r4_small_calls で見る
     seen.clear()
     lines = L.data_lines(34.05123, 134.25341)
     # 日本では世界の粗い地図と Wikipedia は使わない。答えなかった元（hazard_jp）は、届かなかった、の一行（検-051）

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import warnings
 from pathlib import Path
 
@@ -62,12 +61,12 @@ def build_index(public_dir: Path, connections_dir: Path) -> dict:
 
 
 def write_index(public_dir: Path, connections_dir: Path, out: Path | None = None) -> dict:
-    """索引を作って書く。既定は public_dir/index.json。途中で読まれても壊れないよう置き換えで書く。"""
+    """索引を作って書く。既定は public_dir/index.json。途中で読まれても壊れないよう置き換えで書く。
+
+    一時のファイルの名は書くたびに違う（records.write_atomic）。二つの書き手が重なっても、同じ一時のファイルに
+    混ぜて書いたり、片方の置き換えが消えた一時のファイルで落ちたりしない（検-062）。改行は Windows でも \\n のまま。
+    """
     index = build_index(public_dir, connections_dir)
     out = Path(out) if out else Path(public_dir) / "index.json"
-    tmp = out.with_suffix(".json.tmp")
-    tmp.write_text(
-        json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n"
-    )  # Windows でも \n のまま（検-044）
-    os.replace(tmp, out)
+    R.write_atomic(out, json.dumps(index, ensure_ascii=False, indent=1) + "\n")
     return index

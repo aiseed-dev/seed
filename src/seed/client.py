@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import re
 from dataclasses import dataclass, field
 from typing import Self
 
 import httpx
 
 from .prompts import clean_text
-from .records import Line, Observation, render_lines
+from .records import READING_KEYS, Line, Observation, render_lines
 
 TIMEOUT = httpx.Timeout(180.0, connect=10.0)  # 読みは Claude を待つので長め
 HEALTH_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
@@ -65,17 +66,19 @@ class Reading:
     markdown: str = ""
 
 
-def _lines(items, with_confidence: bool) -> list[Line]:
+def _lines(items, with_confidence: bool, keys: tuple[str, ...] | None = None) -> list[Line]:
     """応答の行を Line に。形の合わない行は落とす（一行の誤りで読み全体を捨てない）。
 
     文は clean_text を通す（改行と判定の矢印で、本人の判定や本人の言葉の行を作らせない。検-047）。
-    key の形は Line が見る。
+    key の形は Line が見る。keys を渡すと、その key の行だけ（読みの行。本人の key の行を読みに入れない）。
     """
     out = []
     for it in items or []:
         try:
             conf = it.get("confidence") if with_confidence else None
             text = clean_text(str(it["text"]))
+            if keys is not None and it["key"] not in keys:
+                continue
             if text:
                 out.append(Line(str(it["key"]), text, float(conf) if conf is not None else None))
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -228,7 +231,9 @@ class Client:
         if "lines" not in data:
             raise ClientError("server_bad_answer", "the server's answer had no reading")
         return Reading(
-            lines=_lines(data.get("lines"), True),
+            # 読みの行は手引きの key だけ（サーバーの読みは prompts.to_lines の既定の key で返す。direct._lines と
+            # 同じく、said や did など本人の key の行を読みの節に入れない。検-064 の足しの 3）
+            lines=_lines(data.get("lines"), True, READING_KEYS),
             data=_lines(data.get("data"), False),
             model=str(data.get("model") or "unknown"),
             usage=data.get("usage") or {},
@@ -429,9 +434,19 @@ def _error_word(r: httpx.Response) -> str | None:
     return e if isinstance(e, str) else None
 
 
+MODEL_BAD_RE = re.compile(r"[^\w.:-]+")
+
+
+def model_name(model: object) -> str:
+    """読みの見出し `## Reading (<名>)` に入れる名。`[\\w.:-]` の字だけにする（ほかの字の並びは - に）。
+
+    名に括弧が在ると、見出しが読みの見出しとして読めず、読み戻すと読みの行が 0 になる（検-064 の足しの 2）。"""
+    return MODEL_BAD_RE.sub("-", str(model or "")).strip("-") or "unknown"
+
+
 def apply_reading(obs: Observation, reading: Reading, today: str | None = None) -> None:
     """読みを観察に入れる。AI の行は置き換え（判定は残る）、data 行は無い物だけ足す。"""
-    obs.reread(reading.lines, reading.model)
+    obs.reread(reading.lines, model_name(reading.model))
     if reading.data:
         have = {(l.key, l.text) for l in obs.data}
         obs.data += [l for l in reading.data if (l.key, l.text) not in have]

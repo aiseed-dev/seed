@@ -170,6 +170,7 @@ class SharedEntry:
 
     @classmethod
     def from_line(cls, l: Line) -> SharedEntry:
+        """一行を読む。right・wrong が数でなければ ValueError（SharedConcepts.load が、その行を数えずに残す）。"""
         parts = [x.strip() for x in l.text.split("|")]
         kv = dict(x.split(": ", 1) for x in parts[1:] if ": " in x)
         return cls(
@@ -185,16 +186,25 @@ class SharedEntry:
 class SharedConcepts:
     path: Path
     entries: list[SharedEntry] = field(default_factory=list)
+    # right・wrong が数でない本人の行。数えず、書く時はそのまま残す
+    unread: list[Line] = field(default_factory=list)
 
     @classmethod
     def load(cls, folder: Folder) -> SharedConcepts:
+        """読めない行（本人が right・wrong を数でない字に直した物）は飛ばす。名詞を足す・印を付けるを止めない（検-063 の 2）。"""
         path = (folder.project or folder.root) / SHARED_FILE
-        return cls(path, [SharedEntry.from_line(l) for l in _read_lines(path)])
+        out = cls(path)
+        for l in _read_lines(path):
+            try:
+                out.entries.append(SharedEntry.from_line(l))
+            except ValueError:
+                out.unread.append(l)
+        return out
 
     def save(self) -> Path:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
-            R.render_section(H_CONCEPTS, [e.to_line() for e in self.entries]), encoding="utf-8"
+            R.render_section(H_CONCEPTS, [e.to_line() for e in self.entries] + self.unread), encoding="utf-8"
         )
         return self.path
 

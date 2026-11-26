@@ -166,6 +166,7 @@ def test_not_reached_source_is_asked_again_next_time(monkeypatch):
         return [f"- `data` 洪水浸水想定区域: the field is outside; none within 1.0 km. {SRC}"], {}
 
     monkeypatch.setattr(L, "_load", load({"elevation_jp": elevation, "hazard_jp": hazard}))
+    monkeypatch.setattr(L, "RETRY_SECONDS", 0)  # 引き直しの間（検-067 の 2）は test_r4_small_calls で見る
     first = L.data_lines(34.05, 134.25)
     assert "Not reached" in first[1].text
     assert sorted(asked) == ["elevation_jp", "hazard_jp"]
@@ -201,6 +202,7 @@ def test_japan_all_unreached_adds_no_world_then_japan_lines(monkeypatch):
 
     jp = {**outside_japan(), **{n: flaky(n) for n in JP_SIGN}}
     monkeypatch.setattr(L, "_load", load({**jp, **world_sources(asked)}))
+    monkeypatch.setattr(L, "RETRY_SECONDS", 0)  # 引き直しの間（検-067 の 2）は test_r4_small_calls で見る
     first = L.data_lines(35.681, 139.767)
     assert asked == []
     reached = [x for x in first if "Not reached" not in x.text]
@@ -217,7 +219,8 @@ def test_japan_all_unreached_adds_no_world_then_japan_lines(monkeypatch):
 def test_some_unreached_rest_say_none_adds_world(monkeypatch):
     asked = []
     jp = outside_japan()
-    jp["address_jp"] = boom
+    # 住所の元が届かない時は日本の外と決めない（検-050 の残り）ので、住所は「無い」と答える
+    jp["parcel_jp"] = boom
     jp["soil_jp"] = boom
     monkeypatch.setattr(L, "_load", load({**jp, **world_sources(asked)}))
     L.data_lines(37.5665, 126.978)

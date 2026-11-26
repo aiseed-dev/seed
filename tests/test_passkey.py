@@ -368,8 +368,12 @@ def test_unknown_passkey_and_failed_logins_lead_to_the_block(tmp_path, ledger):
         "/api/passkey/login/verify", json={"state": o["state"], "credential": stranger.login(o["options"])}
     )
     assert r.status_code == 403 and r.json()["reason"] == "unknown"
-    for _ in range(2):
-        c.post("/api/passkey/login/verify", json={"state": "nope", "credential": {}})
+    for _ in range(2):  # 問いの値の無い答え（state）は数えない（検-059）。数えるのは知らない鍵の方
+        o = login_options(c)
+        c.post(
+            "/api/passkey/login/verify",
+            json={"state": o["state"], "credential": stranger.login(o["options"])},
+        )
     assert c.post("/api/passkey/login/options").status_code == 429
 
 
