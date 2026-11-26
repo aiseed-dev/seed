@@ -137,8 +137,8 @@ def test_talk_limits(settings, calls):
     assert c.post("/api/talk", json=hello(invite=INVITE)).status_code == 200
     assert c.post("/api/talk", json=hello(invite=INVITE)).json()["kind"] == "token"
     assert c.post("/api/talk", json=hello(invite=other)).status_code == 200  # 相手ごと
-    # 費用の上限は読みと共通
-    c = TestClient(create_app(replace(settings, daily_usd=0.001)))
+    # 費用の上限は読みと共通。一回 $0.006、呼ぶ前に見込み $0.32 を取り置く（検-043）
+    c = TestClient(create_app(replace(settings, daily_usd=0.325)))
     assert c.post("/api/talk", json=hello(invite=INVITE)).status_code == 200
     r = c.post("/api/talk", json=hello(invite=INVITE))
     assert r.status_code == 429 and r.json()["kind"] == "budget"

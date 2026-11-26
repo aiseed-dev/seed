@@ -17,6 +17,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from . import photos
 from . import settings as settings_mod
 from .records import split_front
@@ -157,7 +159,7 @@ def jpeg_in_fields(taken, fields: Iterable[Path]) -> bool:
 def read_front(path: Path) -> dict:
     try:
         front, _ = split_front(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, TypeError, ValueError):
+    except (OSError, UnicodeDecodeError, TypeError, ValueError, yaml.YAMLError):  # 錨・別名、大きすぎる前書き
         return {}
     return front if isinstance(front, dict) else {}
 
@@ -333,8 +335,17 @@ def walk_all(root: Path) -> Iterator[Path]:
             yield Path(dp) / f
 
 
+PS_QUOTES = "'\u2018\u2019\u201a\u201b"  # PowerShell が一重の引用符と読む字
+
+
 def rm_command(path: Path) -> str:
-    """写せる消す命令 rm -r '<フォルダー>'（' は閉じて \\' で挟む）。"""
+    """写せる消す命令 rm -r '<フォルダー>'（' は閉じて \\' で挟む）。
+
+    Windows では PowerShell の Remove-Item -Recurse -LiteralPath '<フォルダー>'（cmd.exe では rm が動かない。
+    検-044 の W-9）。PowerShell は ' のほかに ‘ ’ ‚ ‛ も一重の引用符と読むので、どれも二つ重ねる。"""
+    if os.name == "nt":
+        inner = "".join(c + c if c in PS_QUOTES else c for c in str(path))
+        return "Remove-Item -Recurse -LiteralPath '" + inner + "'"
     return "rm -r '" + str(path).replace("'", "'\\''") + "'"
 
 

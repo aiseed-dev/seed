@@ -308,7 +308,8 @@ def t_mark_line(desk: Desk, inp: dict) -> str:
     if verdict not in R.VERDICTS:
         raise ToolError("verdict は right か wrong")
     try:
-        line = doc.mark(str(inp.get("key")), verdict, inp.get("reason") or None, inp.get("text") or None)
+        reason = R.one_line(inp.get("reason")) or None  # 改行で行や見出しを足させない
+        line = doc.mark(str(inp.get("key")), verdict, reason, inp.get("text") or None)
     except KeyError as e:
         raise ToolError(str(e.args[0])) from None
     doc.write(path)
@@ -317,7 +318,7 @@ def t_mark_line(desk: Desk, inp: dict) -> str:
 
 def t_add_words(desk: Desk, inp: dict) -> str:
     path, doc = desk.doc(inp.get("observation"))
-    text = str(inp.get("text") or "").replace("\n", " ").strip()
+    text = R.one_line(inp.get("text"))  # 改行（\r や \u2028 も）で行や見出しを足させない
     if not text:
         raise ToolError("text が空")
     try:
@@ -532,8 +533,22 @@ def fresh_if_needed(messages: list[dict]) -> bool:
 def _uses(message: dict) -> list[dict]:
     c = message.get("content")
     return (
-        [b for b in c if isinstance(b, dict) and b.get("type") == "tool_use"] if isinstance(c, list) else []
+        [b for b in c if isinstance(b, dict) and b.get("type") == "tool_use" and _has_id(b)]
+        if isinstance(c, list)
+        else []
     )
+
+
+def _has_id(block: dict) -> bool:
+    i = block.get("id")
+    return isinstance(i, str) and bool(i)
+
+
+def _usable(block: dict) -> bool:
+    """答えの中の、やり取りに残す物か。fallback と、id の無い tool_use（結果を返せない呼び）は飛ばす。"""
+    if block.get("type") == "fallback":
+        return False
+    return block.get("type") != "tool_use" or _has_id(block)
 
 
 def _close_open_uses(messages: list[dict], why: str) -> None:
@@ -587,7 +602,7 @@ def run(
             if reply.stop_reason == "refusal":
                 messages.clear()  # 断られたやり取りを持ち越さない
                 return Outcome(last_text, "refusal", list(desk.drafts), usage)
-            content = [b for b in reply.content if b.get("type") != "fallback"]
+            content = [b for b in reply.content if _usable(b)]
             said = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
             last_text = said or last_text
             if not content:

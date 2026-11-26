@@ -16,6 +16,8 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from . import lookup as lookup_mod
 from . import records as R
 from . import walk
@@ -48,6 +50,8 @@ SECTION_KEY = {
     "Farming": "farming",
 }
 SITE_SOURCE = "fieldnotes の site.md"
+# 形に合わない記録を読んだ時の誤り（前書きの YAML、鍵と値の組でない前書き、photos や center の形）
+UNREADABLE = (ValueError, TypeError, yaml.YAMLError)
 LAST_SITE_HEADING = "How a hypothesis is checked"  # これより後は site.md の説明で、記録ではない
 
 
@@ -287,7 +291,7 @@ def _location(points: list[dict]) -> dict | None:
     infos = [
         PhotoInfo(float(e["lat"]), float(e["lon"]), None)
         for e in points
-        if e.get("lat") is not None and e.get("lon") is not None
+        if e.get("lat") is not None and e.get("lon") is not None and R.coord_ok([e["lat"], e["lon"]])
     ]
     return location(infos) if infos else None
 
@@ -302,12 +306,24 @@ def _language_of(arg: str | None, lines: list[R.Line], fallback: str) -> str:
     return fallback
 
 
-def convert_day(text: str, photos: dict[str, str], location: dict | None, language: str) -> R.Observation:
-    """fieldnotes の records/<field>/<date>.md の文 → seed の観察。photos は {元の道: 新しい道}。"""
+def convert_day(
+    text: str,
+    photos: dict[str, str],
+    location: dict | None,
+    language: str,
+    dropped: list[str] | None = None,
+) -> R.Observation:
+    """fieldnotes の records/<field>/<date>.md の文 → seed の観察。photos は {元の名: 新しい道}。
+
+    写した表に無い photos の道は落とす（フォルダーの外を指す道を観察に残さない）。落とした道は dropped に足す。
+    """
     front, body = R.split_front(text)
     day = str(front.get("date"))
     old_photos = [str(p) for p in front.get("photos") or []]
-    new_photos = [photos.get(Path(p).name, p) for p in old_photos] or sorted(photos.values())
+    lost = [p for p in old_photos if Path(p).name not in photos]
+    if dropped is not None:
+        dropped += lost
+    new_photos = [photos[Path(p).name] for p in old_photos if p not in lost] or sorted(photos.values())
     new_photos = [p for p in new_photos if not Path(p).stem.endswith("-voice")]
     first = next((Path(p).name for p in old_photos if PHOTO_RE.match(Path(p).name)), None)
     hms = PHOTO_RE.match(first)["hms"] if first else "000000"
@@ -490,6 +506,16 @@ def _differs(src: Path, dest: Path) -> bool:
 # ---------------------------------------------------------------- 全体
 
 
+def _keep_day(folder: R.Folder, name: str, files: list[Path], rep: Report) -> None:
+    """入れられない物がある日は、元の一日をそのまま notes/ に残す（取り込みの知らせの「写した物」に出る）。"""
+    kept = (folder.project or folder.root) / "notes" / "fieldnotes" / "records" / name
+    kept.mkdir(parents=True, exist_ok=True)
+    for p in files:
+        shutil.copy2(p, kept / p.name)
+    if f"records/{name}" not in rep.kept:
+        rep.kept.append(f"records/{name}")
+
+
 def import_farm(
     src: Path, folders: dict[str, R.Folder], language: str = "en", today: str | None = None
 ) -> Report:
@@ -521,27 +547,36 @@ def import_farm(
             day_md = rd / f"{day}.md"
             if not day_md.exists():
                 continue
-            obs = convert_day(day_md.read_text(encoding="utf-8"), got.moved, _location(got.points), language)
-            target = folder.observation_path(obs)
+            dropped: list[str] = []
             overlays = sorted(rd.glob(f"{day}-overlay-*.jpg"))
+            try:
+                obs = convert_day(
+                    day_md.read_text(encoding="utf-8"), got.moved, _location(got.points), language, dropped
+                )
+            except UNREADABLE:  # 形に合わない一日は、元のまま notes/ に残して、次の日へ
+                _keep_day(folder, name, [day_md, *overlays], rep)
+                continue
+            target = folder.observation_path(obs)
             sam = folder.observations / (Path(obs.filename).stem + ".sam")
+
             if target.exists():  # 在る観察は書き換えず、足りない物だけ足す。本人が seed で付けた物を消さない
-                have = R.Observation.read(target)
+                try:
+                    have = R.Observation.read(target)
+                except UNREADABLE:  # 手元の観察が形に合わない時は、触らずに、元の一日を notes/ に残す
+                    _keep_day(folder, name, [day_md, *overlays], rep)
+                    continue
                 added, left = merge_into(have, obs, overlays, sam)
                 if added:
                     have.write(target)
                     rep.merged += 1
-                if left:  # 入れられない物がある日は、元の一日をそのまま残す
-                    kept = (folder.project or folder.root) / "notes" / "fieldnotes" / "records" / name
-                    kept.mkdir(parents=True, exist_ok=True)
-                    for p in [day_md, *overlays]:
-                        shutil.copy2(p, kept / p.name)
-                    if f"records/{name}" not in rep.kept:
-                        rep.kept.append(f"records/{name}")
+                if left or dropped:
+                    _keep_day(folder, name, [day_md, *overlays], rep)
                 continue
             folder.observations.mkdir(parents=True, exist_ok=True)
             obs.write(target)
             rep.observations += 1
+            if dropped:  # 写した表に無い写真の道は落としたので、元の一日を残す
+                _keep_day(folder, name, [day_md, *overlays], rep)
             if overlays:
                 sam.mkdir(exist_ok=True)
                 for o in overlays:

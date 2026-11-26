@@ -5,15 +5,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt  # Windows の錠
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
+log = logging.getLogger(__name__)
+_held = threading.Lock()  # fcntl も msvcrt も無い時の、process の中だけの鍵
+_warned = False
 
 GENESIS = "0" * 64
 KEY_NAME = "kagi-log-key"
@@ -97,6 +112,42 @@ def last_lines(f, n: int, chunk: int = 8192) -> list[bytes]:
     return []
 
 
+@contextlib.contextmanager
+def _locked(f):
+    """記録に一行足す間の鍵。fcntl.flock（閉じれば外れる）。
+
+    fcntl が無く msvcrt が在る（Windows）時は、ファイルの頭の 1 バイトを msvcrt.locking で錠にする。
+    錠は今の位置から数えるので、頭へ移ってから掛け、位置を戻す。書くのは追記（a+b）なので、
+    書く位置は錠の位置に引かれない。外す時も頭の 1 バイト。
+    どちらも無い時は、process の中だけの鍵にし、一度だけ警告を出す。
+    """
+    global _warned
+    if fcntl is not None:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+        return
+    if msvcrt is not None:
+        pos = f.tell()
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # 取れるまで待つ（待ちきれなければ OSError）
+        try:
+            f.seek(pos)
+            yield
+        finally:
+            pos = f.tell()
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            f.seek(pos)
+        return
+    if not _warned:
+        _warned = True
+        log.warning(
+            "fcntl が無い（Windows など）。記録の鍵は process の中だけで、別の process とは重なりうる"
+        )
+    with _held:
+        yield
+
+
 def add(path: Path, key: Key, actor: str, action: str, detail: str, now: dt.datetime | None = None) -> int:
     """一行足し、その seq を返す。前の行が読めなければ足さない（ValueError）。
 
@@ -104,8 +155,7 @@ def add(path: Path, key: Key, actor: str, action: str, detail: str, now: dt.date
     """
     ts = (now or dt.datetime.now().astimezone()).isoformat(timespec="seconds")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with open(path, "a+b") as f, _locked(f):
         tail = last_lines(f, 1)
         if tail:
             try:

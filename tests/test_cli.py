@@ -85,6 +85,7 @@ def test_observe_prints_coarse_coord(seedfolder, photo, capsys):
 
 
 def test_observe_without_server_keeps_observation(seedfolder, photo, capsys):
+    cli.main(["invite", "--folder", str(seedfolder), "CODE-FOR-TEST"])  # 招待コードが無いと送らない（検-041）
     code = cli.main(
         ["observe", "--folder", str(seedfolder), "--server-url", "http://127.0.0.1:9", str(photo)]
     )
@@ -103,6 +104,7 @@ def test_observe_on_server_writes_reading(seedfolder, photo, monkeypatch):
         return httpx.Response(200, json=READING)
 
     mock_server(monkeypatch, handler)
+    cli.main(["invite", "--folder", str(seedfolder), "CODE-FOR-TEST"])  # 招待コードが無いと送らない（検-041）
     assert cli.main(["observe", "--folder", str(seedfolder), str(photo)]) == 0
     assert b"34.0512" in seen["body"]
     obs = Observation.read(seedfolder / "observations" / "2026-11-05-142107.md")
@@ -134,6 +136,7 @@ def test_observe_refuses_heic_without_pillow_heif(seedfolder, tmp_path, capsys, 
 
 def test_publish(seedfolder, photo, monkeypatch, capsys):
     f = str(seedfolder)
+    cli.main(["invite", "--folder", f, "CODE-FOR-TEST"])  # 招待コードが無いと送らない（検-041）
     mock_server(monkeypatch, lambda req: httpx.Response(200, json=READING))
     cli.main(["observe", "--folder", f, str(photo), "--say", "did: 見ただけ"])
     cli.main(["mark", "--folder", f, "2026-11-05-142107", "overall", "right"])
@@ -327,6 +330,7 @@ def test_previous_observation_is_sent(seedfolder, tmp_path, monkeypatch, capsys)
         return httpx.Response(200, json=READING)
 
     mock_server(monkeypatch, handler)
+    cli.main(["invite", "--folder", f, "CODE-FOR-TEST"])  # 招待コードが無いと送らない（検-041）
     assert cli.main(["observe", "--folder", f, str(first), "--say", "did: 刈った"]) == 0
     assert b'name="previous"' not in sent[0]
     assert cli.main(["observe", "--folder", f, str(later)]) == 0

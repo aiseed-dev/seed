@@ -18,6 +18,9 @@ import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Self
+
+from ..prompts import MAX_TOKENS
 
 # 写真（1 回に送れる枚数、1 枚、合計の大きさ）
 PHOTOS_MAX = 6
@@ -68,6 +71,12 @@ def net_of(ip: str) -> str:
 PRICE_PER_M = {"input": 4.00, "output": 20.00, "cache_read": 0.20, "cache_write": 5.00}
 
 
+# 一回の呼びの費用の見込み。呼ぶ前に取り置き、呼んだ後に実際の値で直す（検-043）。
+# 読みも話すも出力は prompts.MAX_TOKENS まで。その全部を出力の単価で数えた値（16000 × $20/100 万 = $0.32）。
+# 入力の分は、呼ぶ前に決まった上限が無いので入れない（呼んだ後の直しで足される）
+RESERVE_USD = MAX_TOKENS * PRICE_PER_M["output"] / 1_000_000
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
@@ -90,6 +99,32 @@ class LimitReached(Exception):
         self.kind = kind
 
 
+class Hold:
+    """取り置いた費用の見込み。spend で実際の値に直し、close で残りを戻す（呼びが失敗した時）。
+
+    with で使えば、抜ける時に close する。直した後と閉じた後は、もう戻さない。
+    """
+
+    def __init__(self, limits: Limits, usd: float) -> None:
+        self.limits = limits
+        self.usd = usd
+
+    def spend(self, usage: dict) -> float:
+        usd, self.usd = self.usd, 0.0
+        return self.limits.spend(usage, usd)
+
+    def close(self) -> None:
+        if self.usd:
+            usd, self.usd = self.usd, 0.0
+            self.limits.spend({}, usd)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
 @dataclass
 class Limits:
     daily_reads: int
@@ -109,6 +144,7 @@ class Limits:
     reads: int = 0
     talks: int = 0
     spent_usd: float = 0.0
+    reserved_usd: float = 0.0  # 呼んでいる最中の見込み（日が変わっても消さない。直す時に戻す）
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @staticmethod
@@ -130,14 +166,23 @@ class Limits:
             self.talks = 0
             self.spent_usd = 0.0
 
-    def take(self, token: str, ip: str) -> None:
-        """一回の読みを数える。上限なら LimitReached。数えるのは呼ぶ前（失敗しても一回）。"""
+    def _over_budget(self, reserve: float) -> bool:
+        """使った分と取り置いた分に、この回の見込みを足すと一日の上限を越えるか（鍵の中で呼ぶ）。"""
+        held = self.spent_usd + self.reserved_usd
+        return held >= self.daily_usd or held + reserve > self.daily_usd
+
+    def take(self, token: str, ip: str, reserve: float = 0.0) -> Hold:
+        """一回の読みを数え、費用の見込み reserve を取り置く。上限なら LimitReached。数えるのは呼ぶ前（失敗しても一回）。
+
+        返す Hold で、呼んだ後に実際の値に直す（失敗したら close で取り置きを戻す）。
+        並べて送られても、見た時の値に取り置きが入っているので、一日の上限を越えない。
+        """
         h = token_hash(token)
         with self._lock:
             self._roll()
             if self.reads >= self.daily_reads:
                 raise LimitReached("daily")
-            if self.spent_usd >= self.daily_usd:
+            if self._over_budget(reserve):
                 raise LimitReached("budget")
             if self.by_token[h] >= self.per_token_reads:
                 raise LimitReached("token")
@@ -146,9 +191,11 @@ class Limits:
             self.by_token[h] += 1
             self.by_ip[ip] += 1
             self.reads += 1
+            self.reserved_usd += reserve
+        return Hold(self, reserve)
 
-    def take_talk(self, who: str) -> None:
-        """話すの一回（Claude を一回呼ぶ。道具の一往復も一回）を数える。費用の上限は読みと共通。
+    def take_talk(self, who: str, reserve: float = 0.0) -> Hold:
+        """話すの一回（Claude を一回呼ぶ。道具の一往復も一回）を数え、見込みを取り置く。費用の上限は読みと共通。
 
         who は相手（招待コードか token。ハッシュにして持つ）。0 ならこの口は閉じている（closed）。
         """
@@ -159,12 +206,14 @@ class Limits:
                 raise LimitReached("closed")
             if self.talks >= self.daily_talks:
                 raise LimitReached("daily")
-            if self.spent_usd >= self.daily_usd:
+            if self._over_budget(reserve):
                 raise LimitReached("budget")
             if self.talks_by[h] >= self.per_token_talks:
                 raise LimitReached("token")
             self.talks_by[h] += 1
             self.talks += 1
+            self.reserved_usd += reserve
+        return Hold(self, reserve)
 
     def take_lookup(self, ip: str) -> None:
         """照会（/api/lookup）の回数。外のサービスに出るので IP ごとに読みの 3 倍まで。"""
@@ -201,10 +250,12 @@ class Limits:
             if ip is not None:
                 self.connects_by_ip[ip] += 1
 
-    def spend(self, usage: dict) -> float:
+    def spend(self, usage: dict, reserved: float = 0.0) -> float:
+        """使った費用を足す。reserved は、その回に取り置いた見込み（戻す）。"""
         cost = cost_usd(usage)
         with self._lock:
             self._roll()
+            self.reserved_usd = max(0.0, self.reserved_usd - reserved)
             self.spent_usd += cost
         return cost
 
@@ -214,7 +265,7 @@ class Limits:
             return {
                 "reads": max(0, self.daily_reads - self.reads),
                 "talks": max(0, self.daily_talks - self.talks),
-                "usd": round(max(0.0, self.daily_usd - self.spent_usd), 2),
+                "usd": round(max(0.0, self.daily_usd - self.spent_usd - self.reserved_usd), 2),
             }
 
 

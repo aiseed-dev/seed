@@ -18,7 +18,7 @@
 id = "deb2-seed-env"          # 一意の名
 kind = "token"                # password | token | key | cert | passphrase | other
 where = "deb2:/etc/seed/env"  # 置き場。機械:パス か 紙/金庫 の名。値ではない
-holder = "yniji"              # 持つ人
+holder = "kakari"              # 持つ人
 role = "seed のサーバーが Claude を呼ぶ"   # 一つの役（K-01）
 made = 2026-11-04             # 作った日
 expires = 2027-05-04          # 期限（無い物は書かない → 抜けとして報告）
@@ -46,7 +46,7 @@ reason = "nginx の後ろ"
 JSON Lines。一行一件、追記だけ。
 
 ```json
-{"seq": 1, "ts": "2026-11-06T09:00:00+09:00", "actor": "yniji", "action": "inventory.add", "detail": "deb2-seed-env", "prev": "0000…", "hash": "…", "sig": "…"}
+{"seq": 1, "ts": "2026-11-06T09:00:00+09:00", "actor": "kakari", "action": "inventory.add", "detail": "deb2-seed-env", "prev": "0000…", "hash": "…", "sig": "…"}
 ```
 
 - `prev` は前の行の `hash`。最初の行は 64 個の `0`。
@@ -117,7 +117,7 @@ seed と同じ Flet 1.1 で、係の PC の窓に一画面。網に出さない�
 - 命令: `kagi app [--dir DIR]`。`kagi app --web` は作らない。
 - 文字は日本語（kagi の他の出力と同じ）。見た目は seed の theme と同じ種の色と `font_family="Roboto"`。
 - テスト: 画面の関数が、在庫・口・走査・記録の結果を札の文字に変える所を、Flet を起動せずに確かめる（`build_cards(dir)` のような純粋な関数を一つ作り、それを試す）。`flet` が無い時に `kagi app` が終了コード 2 で一行出す事。
-- 実装（11-06。Opus が書き、Fable が確かめた）: `build_cards` と `write_report` は純粋な関数。`ElevatedButton` は 1.1 に無く `FilledButton`/`OutlinedButton`。口と走査の札は「選ぶ」の隣に道を書く欄（ブラウザでは `pick_files` が道を返さないため）。口の札に `host` の欄。報告は `report-<日>.md`（同じ日は上書き）。鍵が無い時は記録の札に置き方の一行だけ。確かめの逃げ道: 環境変数 `KAGI_APP_WEB_PORT` がある時だけ 127.0.0.1 のその口でブラウザに出す。11-06 にブラウザで札が並ぶ所まで見た。日本語の字形が □ に見えた回があり、PC の窓での描画は作者が見る。
+- 実装（11-06。Opus が書き、Fable が確かめた）: `build_cards` と `write_report` は純粋な関数。`ElevatedButton` は 1.1 に無く `FilledButton`/`OutlinedButton`。口と走査の札は「選ぶ」の隣に道を書く欄（ブラウザでは `pick_files` が道を返さないため）。口の札に `host` の欄。報告は `report-<日>.md`（同じ日は上書き）。鍵が無い時は記録の札に置き方の一行だけ。確かめの逃げ道: 環境変数 `KAGI_APP_WEB_PORT` がある時だけ 127.0.0.1 のその口でブラウザに出す（11-25 から: 起こすたびに作る合言葉の付いた URL を端末に一行出し、その URL で開いた時だけ画面を出す。同じ PC のほかの利用者が口に繋いでも、管理者の token を使う画面は出ない。Flet が自分で開くタブは合言葉が無いので、何も出ない）。11-06 にブラウザで札が並ぶ所まで見た。日本語の字形が □ に見えた回があり、PC の窓での描画は作者が見る。
 
 ### 3.4 機械 — Linux の機械を入れる、見る。認証と鍵はひと組（11-06 夜）
 
@@ -135,15 +135,15 @@ role = "家のデータベース"       # 一つの役
 os = "debian-13"
 users = ["dev"]               # 入れてよい人
 admins = ["dev"]              # sudo を持ってよい人。入れる時は先頭が最初の管理者
-keys = ["yniji-debpc"]        # 入れてよい鍵（[[key]] の id）
+keys = ["kakari-debpc"]        # 入れてよい鍵（[[key]] の id）
 hostkey = "SHA256:…"          # 機械の鍵（ed25519）の指紋
 lan = "192.168.1.0/24"        # 入れる時: ssh を通す網
 profile = "server"            # 入れる時: server | desktop
 encrypt = true                # 入れる時: 盤を暗号化する機械
 
 [[key]]
-id = "yniji-debpc"            # 在庫表にも同じ id で一件（期限と回す周期はそちら）
-holder = "yniji"
+id = "kakari-debpc"            # 在庫表にも同じ id で一件（期限と回す周期はそちら）
+holder = "kakari"
 pub = "~/.ssh/id_ed25519.pub" # 公開鍵のファイル。.pub だけを読む
 fingerprint = "SHA256:…"      # pub があれば要らない
 ```
@@ -299,3 +299,4 @@ auth = "app"                  # public | app | gate | lan
 - 2026-11-06 夜: AI が動くアカウントに sudo を渡さない。`fix` の手に、連載の八つに当たる物の印。
 - 2026-11-08: §3.4 `fix` の防火壁の手を二段に。入る向きを一段目、外へ出る通信を閉じる手を終わりの二段目に分けて出す（skill-keeper 03 の歩 1・歩 2 に合わせる）。
 - 2026-11-08: §3.4 `fix` の二段目（外へ出る通信を閉じる手）の通す行に `ufw allow out 67/udp`（DHCP の要求）を足す。ufw の既定の before.rules には出る向きの DHCP の行が無く、閉じると番地のもらい直しが止まるため。
+- 2026-11-25: 見本の持ち主と鍵の id を、作者のアカウントの名から見本の名（kakari）に替えた（検査の指摘 検-033。`deploy/` の見本の表、`deploy/halo/手順.md`、`skill-kagi/02` も同じ）。

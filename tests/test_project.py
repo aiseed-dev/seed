@@ -338,7 +338,7 @@ def test_whole_talk_shows_fields_and_passes_rule(project, tmp_path, monkeypatch)
     monkeypatch.setattr(local, "available", lambda: "/usr/bin/claude")
     monkeypatch.setattr(local, "_run", fake_run)
     run(talk.send(app, "北の草はどう？"))
-    system = seen["cmd"][seen["cmd"].index("--system-prompt") + 1]
+    system = seen["cmd"].system
     assert "このプロジェクトには畑が幾つもあります: fields/北/、fields/南/。" in system
     assert "`seed field new <名>`" in system and "`seed field use <名>`" in system
     assert f"--folder {project}/fields/<名>" in system
@@ -346,7 +346,7 @@ def test_whole_talk_shows_fields_and_passes_rule(project, tmp_path, monkeypatch)
     # 畑を選んでいる時は、その一行を足さない
     one = make_app(project, "北")
     run(talk.send(one, "北の草はどう？"))
-    system = seen["cmd"][seen["cmd"].index("--system-prompt") + 1]
+    system = seen["cmd"].system
     assert "畑が幾つもあります" not in system and seen["cwd"] == project / "fields" / "北"
 
 

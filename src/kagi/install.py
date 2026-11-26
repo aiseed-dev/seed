@@ -8,6 +8,9 @@
   今ある機械に形を当てる時にも使える（鍵が入っていなければ sshd は変えない）。
 - 手順.md: 人がやる事、kagi がやる事、人が確かめる事。
 
+preseed.cfg は、それだけを置いたフォルダー（`preseed/`）に書く。手順は、そのフォルダーだけを道入りで
+http に出す命令と、preseed.cfg の sha256 を出す（作業の場所の token や在庫表を網に出さない。検-027）。
+
 公開鍵だけを読む。秘密鍵のファイルは読まずに拒む（machine.read_pub）。
 """
 
@@ -15,8 +18,10 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import ipaddress
 import re
+import shlex
 from pathlib import Path
 
 from kagi import machine
@@ -31,6 +36,8 @@ _LOCALE = re.compile(r"^[A-Za-z]{2,3}_[A-Z]{2}\.UTF-8\Z")
 _KEYMAP = re.compile(r"^[a-z]{2,8}\Z")
 _ZONE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2}\Z")
 _MIRROR = re.compile(r"^[a-z0-9.-]+\Z")
+PRESEED_DIR = "preseed"  # http で渡すのはこのフォルダーだけ（中は preseed.cfg だけ）
+SERVE_PORT = 8000
 
 
 def _sshd_conf(allow: list[str]) -> str:
@@ -65,6 +72,9 @@ def plan(table: machine.Table, host: str) -> dict:
     pubs: list[str] = []
     fps: list[tuple[str, str]] = []
     for kid in kids:
+        if not isinstance(kid, str) or not machine.NAME.match(kid):
+            # id は authorized_keys の行の終わりに入る。改行や空白があると行が増える
+            raise Refused(f"{host} の keys に、鍵の id として読めない物がある（英数字と . _ -）")
         k = table.key(kid)
         if k is None:
             raise Refused(f"{host} の keys の {kid} が [[key]] に無い")
@@ -238,8 +248,10 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 """
 
 
-def steps(p: dict, today: dt.date) -> str:
+def steps(p: dict, today: dt.date, serve: Path, sha256: str) -> str:
+    """手順。serve は preseed.cfg だけを置いたフォルダー（道入りで出す）、sha256 は preseed.cfg の中身の。"""
     u, h = p["admin"], p["host"]
+    serve_cmd = f"python3 -m http.server {SERVE_PORT} --bind <この PC の LAN の番地> --directory {shlex.quote(str(serve))}"
     keys = "\n".join(f"  - `{kid}`  {fp}" for kid, fp in p["fingerprints"])
     disk = (
         "「ガイド - ディスク全体を使い、暗号化 LVM をセットアップ」を選び、盤の合言葉を打つ（表の `encrypt = true`）"
@@ -253,14 +265,16 @@ def steps(p: dict, today: dt.date) -> str:
 入れてよい鍵（公開鍵の指紋。値ではない）:
 {keys}
 
+preseed.cfg の sha256: `{sha256}`
+
 **このファイルはインストーラーの実機ではまだ確かめていない**（kagi 設計書 §3.4 の「確かめていない物」）。
 初めて使う時は、消してよい機械か仮想の機械で一度通す。
 
 | 歩 | 人がやる | kagi がやった・やる | 人が確かめる |
 |---|---|---|---|
 | 1 | Debian 13 の netinst の ISO を取り、`SHA512SUMS` と署名で確かめ、USB に書く | — | チェックサムが一致 |
-| 2 | この場所で `python3 -m http.server 8000 --bind <この PC の LAN の番地>` を開く（入れ終わったら Ctrl-C で閉じる） | `preseed.cfg` を書いた。パスワードも盤も入っていない | `kagi scan` がこの場所で何も出さない |
-| 3 | USB から起動 →「Advanced options」→「Automated install」→ 尋ねられたら `http://<この PC の LAN の番地>:8000/preseed.cfg` | — | 言語と名前を尋ねられずに進む |
+| 2 | `{serve_cmd}` を開く（preseed.cfg だけのフォルダーを出す。入れ終わったら Ctrl-C で閉じる） | `preseed.cfg` を書いた。パスワードも盤も入っていない | `sha256sum {shlex.quote(str(serve / "preseed.cfg"))}` が下の sha256 と同じ。そのフォルダーに preseed.cfg のほかの物が無い |
+| 3 | USB から起動 →「Advanced options」→「Automated install」→ 尋ねられたら `http://<この PC の LAN の番地>:{SERVE_PORT}/preseed.cfg` | — | 言語と名前を尋ねられずに進む |
 | 4 | `{u}` のパスワードを画面で打つ（紙か、覚える。どこにも書き写さない） | — | — |
 | 5 | {disk} | — | 消す盤の名が、思っている盤 |
 | 6 | 再起動を待つ。**機械の画面で** `{u}` で入り `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` | — | 出た指紋を `machines.toml` の `hostkey = "SHA256:…"` に書く |
@@ -271,29 +285,36 @@ def steps(p: dict, today: dt.date) -> str:
 | 11 | `inventory.toml` に足す: `{u}` のパスワード（置き場は紙/記憶）、機械の鍵、{"盤の合言葉、" if p["encrypt"] else ""}入れた鍵。`ports.toml` に 22 | `kagi check inventory`、`kagi key list` | 抜けが無い |
 | 12 | `kagi log add --actor <自分> --action machine.install --detail {h}` | 一行足す | `kagi log verify` が ok |
 
-止まった時: 3 で preseed が読めなければ、2 の番地と防火壁（この PC の 8000）を見る。8 の途中で切れても、もう一度走らせてよい。
+止まった時: 3 で preseed が読めなければ、2 の番地と防火壁（この PC の {SERVE_PORT}）を見る。8 の途中で切れても、もう一度走らせてよい。
 9 で入れてしまったら、`{machine.SSHD_DROPIN}` があるか、`sudo sshd -T | grep -i passwordauth` を見る。
 """
 
 
-def build(table: machine.Table, host: str, today: dt.date | None = None) -> dict[str, str]:
+def build(
+    table: machine.Table, host: str, today: dt.date | None = None, serve: Path | None = None
+) -> dict[str, str]:
+    """三つの文。serve は preseed.cfg を置くフォルダー（手順に道入りで出す）。無ければ install/<host>/preseed。"""
     p = plan(table, host)
+    pre = preseed(p)
+    serve = Path(serve) if serve else (Path("install") / host / PRESEED_DIR).absolute()
+    sha = hashlib.sha256(pre.encode("utf-8")).hexdigest()
     return {
-        "preseed.cfg": preseed(p),
+        "preseed.cfg": pre,
         "firstboot.sh": firstboot(p),
-        "手順.md": steps(p, today or dt.date.today()),
+        "手順.md": steps(p, today or dt.date.today(), serve, sha),
     }
 
 
 def write(
     d: Path, table: machine.Table, host: str, out: Path | None = None, today: dt.date | None = None
 ) -> list[Path]:
-    files = build(table, host, today)
-    out = Path(out) if out else Path(d) / "install" / host
-    out.mkdir(parents=True, exist_ok=True)
+    out = (Path(out) if out else Path(d) / "install" / host).resolve()
+    serve = out / PRESEED_DIR
+    files = build(table, host, today, serve)
+    serve.mkdir(parents=True, exist_ok=True)
     paths = []
     for name, text in files.items():
-        p = out / name
-        p.write_text(text, "utf-8")
+        p = (serve if name == "preseed.cfg" else out) / name
+        p.write_bytes(text.encode("utf-8"))  # 手順の sha256 と同じ中身（改行を替えない）
         paths.append(p)
     return paths

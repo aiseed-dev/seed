@@ -12,3 +12,6 @@ private/
 .claude/worktrees/
 # 電話の生の HEIC は大きい。揃えた写しと重ねた絵は残す（fieldnotes から）
 **/photos/**/*.HEIC
+# kagi の作業の場所と、管理者の token の置き場（repo の中に作っても載せない）
+kagi-data/
+seed-admin.json

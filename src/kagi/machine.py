@@ -16,7 +16,9 @@ import binascii
 import datetime as dt
 import hashlib
 import json
+import os
 import re
+import shlex
 import subprocess
 import tomllib
 from dataclasses import dataclass, field
@@ -36,6 +38,7 @@ USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
 # 入口の守り方。public: 誰でも（認証無しが正しい）。app: 裏のアプリが確かめる（招待コード、ログイン）。
 # gate: 前の Caddy が確かめる（basic_auth、forward_auth、Bearer の照合、mTLS）。lan: 網で絞る（remote_ip）。
 DOOR_AUTH = ("public", "app", "gate", "lan")
+UNREAD_SITE = "?"  # 写しで名を伏せた入口（環境変数や ASCII でない名）。入口の表の物とは合わせない
 PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,200}\Z")  # データの置き場。ssh の向こうの sh に渡すので字を絞る
 UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}\Z")
 FP = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
@@ -50,6 +53,7 @@ KEY_TYPES = (
     "sk-ecdsa-sha2-nistp256@openssh.com",
 )
 FORBIDDEN_FIELDS = ("value", "private", "password", "passphrase")  # 表に書かせない欄（K-13）
+DIGITS = re.compile(r"[0-9]+\Z")  # 写しの数。isdigit は全角や ² も真にするので、ASCII の数字だけ
 
 # 機械で走らせる文。読むだけ。POSIX sh。root でなくても走り、root なら見える物が増える。
 SCRIPT = r"""#!/bin/sh
@@ -172,14 +176,33 @@ for p in "$@"; do
 done
 
 sec caddy
+# 入口の名は中括弧の外（深さ 0）で、名の形の語だけ。深さ 0 で { を開く行は、名が形に合わなくても
+# 入口の区切りを出す（名は ? に伏せる）。basic_auth の中は読まない。import は snippet の名だけ。値の形の物は出さない
 if [ -r /etc/caddy/Caddyfile ]; then
   awk '
+    function n(s, re,   t) { t = s; return gsub(re, "", t) }
     /^[[:space:]]*(#|$)/ { next }
-    /^[^[:space:]}]/ { sub(/[[:space:]]*\{[[:space:]]*$/, ""); print "site " $0; next }
+    { top = depth; o = n($0, "[{]"); c = n($0, "[}]"); depth += o - c; if (depth < 0) depth = 0 }
+    hide && top >= hide { next }
+    { hide = 0 }
+    $1 == "basic_auth" || $1 == "basicauth" { print "  " $1; if (o > c) hide = top + 1; next }
+    top == 0 && $1 !~ /^[}]/ {
+      s = $0; sub(/[[:space:]]*[{][[:space:]]*$/, "", s); ok = 1; k = split(s, w, /[[:space:]]+/)
+      for (i = 1; i <= k; i++) if (w[i] != "" && w[i] !~ /^([(][A-Za-z0-9_.-]+[)]|[][A-Za-z0-9.*:_\/-]+,?)$/) ok = 0
+      if (o > c) {
+        if ($1 ~ /^[(]/) { if ($1 ~ /^[(][A-Za-z0-9_.-]+[)]$/) print "site " $1; else print "site (?)"; next }
+        t = s; gsub(/,/, " ", t); k = split(t, w, /[[:space:]]+/); names = ""; bad = 0
+        for (i = 1; i <= k; i++) if (w[i] != "") { if (w[i] ~ /^[][A-Za-z0-9.*:_\/-]+$/) names = names (names == "" ? "" : ", ") w[i]; else bad = 1 }
+        if (names == "" && bad) names = "?"
+        print "site " names; next
+      }
+      if (ok) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); print "site " s; next }
+    }
     $1 == "reverse_proxy" { for (i = 2; i <= NF; i++) if ($i ~ /^[A-Za-z0-9.:_\[\]-]+$/) print "  reverse_proxy " $i; next }
-    $1 == "import" || $1 == "admin" || $1 == "root" { print "  " $1 " " $NF; next }
+    $1 == "import" { if ($2 ~ /^[A-Za-z0-9._\/:*-]+$/) print "  import " $2; else print "  import"; next }
+    $1 == "admin" || $1 == "root" { if ($NF ~ /^[A-Za-z0-9._\/:*-]+$/) print "  " $1 " " $NF; else print "  " $1; next }
     $1 == "respond" { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9][0-9][0-9]$/) print "  respond " $i; next }
-    $1 ~ /^@/ { print "  matcher " $2; next }
+    $1 ~ /^@/ { if ($2 ~ /^[a-z_]+$/) print "  matcher " $2; next }
     $1 == "not" && $2 ~ /^(remote_ip|header|expression)$/ { print "  " $2; next }
     $1 ~ /^(basic_auth|basicauth|forward_auth|client_auth|remote_ip|file_server|header|expression)$/ { print "  " $1 }
   ' /etc/caddy/Caddyfile
@@ -327,6 +350,9 @@ def parse_table(text: str, where: str = FILENAME) -> Table:
         kid = k.get("id")
         if not isinstance(kid, str) or not kid:
             raise Refused(f"機械の表の鍵の {i} 件目に id が無い")
+        if not NAME.match(kid):
+            # id は authorized_keys の行の終わりに入る（install）。改行や空白を通さない
+            raise Refused(f"機械の表の鍵の {i} 件目の id が名として読めない（英数字と . _ -）")
         if kid in seen:
             raise Refused(f"機械の表の鍵の id が重複: {kid}")
         seen.add(kid)
@@ -425,8 +451,14 @@ def load_facts(path: Path) -> Facts:
         raise Refused(f"機械の写しを読めない: {path} ({type(e).__name__})") from None
 
 
+def _facts_files(d: Path, host: str) -> list[Path]:
+    """その機械の写し（古い順）。名の全体を save_facts の形で合わせる（web の時に web-2 の写しを拾わない）。"""
+    shape = re.compile(re.escape(host) + r"-[0-9]{8}-[0-9]{6}\.txt\Z")
+    return sorted(p for p in (Path(d) / FACTS_DIR).glob(f"{host}-*.txt") if shape.match(p.name))
+
+
 def latest_facts(d: Path, host: str) -> Path | None:
-    files = sorted((Path(d) / FACTS_DIR).glob(f"{host}-*.txt"))
+    files = _facts_files(d, host)
     return files[-1] if files else None
 
 
@@ -484,9 +516,24 @@ def save_facts(d: Path, host: str, text: str, now: dt.datetime | None = None) ->
     out = Path(d) / FACTS_DIR
     out.mkdir(parents=True, exist_ok=True)
     p = out / f"{host}-{now.strftime('%Y%m%d-%H%M%S')}.txt"
-    p.write_text(text, "utf-8")
-    p.chmod(0o600)  # アカウントの名と口が入る
+    write_private(p, text)  # アカウントの名と口が入る
     return p
+
+
+def write_private(path: Path, text: str) -> None:
+    """持ち主だけが読めるファイルに書く。作る時から 600（書いた後に絞るのでは、間に読める時が在る）。
+
+    在るファイルの許可が広ければ、書く前に 600 にする。
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        data = text.encode("utf-8")
+        while data:
+            data = data[os.write(fd, data) :]
+    finally:
+        os.close(fd)
 
 
 # ---- 突き合わせ ----
@@ -709,11 +756,11 @@ def _check_keys(
                     ],
                 )
             )
-        if typ == "DSA" or (typ == "RSA" and bits.isdigit() and int(bits) < 2048):
+        if typ == "DSA" or (typ == "RSA" and DIGITS.match(bits) and int(bits) < 2048):
             out.append(
                 Finding(True, "入っている鍵", f"弱い鍵が {user} に入っている（{typ} {bits} bit {fp}）")
             )
-        elif typ == "RSA" and bits.isdigit() and int(bits) < 3072:
+        elif typ == "RSA" and DIGITS.match(bits) and int(bits) < 3072:
             out.append(
                 Finding(
                     False, "入っている鍵", f"{user} に RSA {bits} bit（ed25519 に替える日を決める。{fp}）"
@@ -727,6 +774,17 @@ def _check_keys(
         out.append(
             Finding(False, "入っている鍵", "root でない写し。見えたのは写しを取った人の authorized_keys だけ")
         )
+
+
+def _named(shape: re.Pattern, name: str, make) -> list[str]:
+    """機械から来た名（アカウント、ユニット）を入れた直す手。
+
+    名は写しの中身なので、機械の側で決められる。形に合わない名は行を作らない（人が貼ると sudo の下で走る）。
+    形に合う名も shlex.quote で引用して入れる。
+    """
+    if not shape.match(name):
+        return ["# 名が形に合わない（; や空白などを含む）。行を作らない。機械で中身を見てから決める"]
+    return make(shlex.quote(name))
 
 
 def _check_people(m: dict, facts: Facts, out: list[Finding]) -> None:
@@ -753,7 +811,13 @@ def _check_people(m: dict, facts: Facts, out: list[Finding]) -> None:
                     True,
                     "アカウント",
                     f"表に無いアカウント: {u}",
-                    [f"sudo usermod -L -e 1 {u}   # 止める（消すのは中身を見てから: sudo deluser {u}）"],
+                    _named(
+                        USER,
+                        u,
+                        lambda q: [
+                            f"sudo usermod -L -e 1 {q}   # 止める（消すのは中身を見てから: sudo deluser {q}）"
+                        ],
+                    ),
                 )
             )
         for u in sorted(allowed - set(login)):
@@ -766,7 +830,12 @@ def _check_people(m: dict, facts: Facts, out: list[Finding]) -> None:
     if admins or not members:
         for u in sorted(members - admins):
             out.append(
-                Finding(True, "管理者", f"表に無い管理者（sudo の組）: {u}", [f"sudo gpasswd -d {u} sudo"])
+                Finding(
+                    True,
+                    "管理者",
+                    f"表に無い管理者（sudo の組）: {u}",
+                    _named(USER, u, lambda q: [f"sudo gpasswd -d {q} sudo"]),
+                )
             )
         if admins:
             # 誰が sudo を持つかを、表と合っている時も必ず一行（sudo の要る手を誰が打つかが分かるように）
@@ -790,10 +859,15 @@ def _check_people(m: dict, facts: Facts, out: list[Finding]) -> None:
         cols = line.split()
         if len(cols) == 2 and cols[1] == "NP" and cols[0] in login:
             out.append(
-                Finding(True, "アカウント", f"パスワードが空: {cols[0]}", [f"sudo passwd -l {cols[0]}"])
+                Finding(
+                    True,
+                    "アカウント",
+                    f"パスワードが空: {cols[0]}",
+                    _named(USER, cols[0], lambda q: [f"sudo passwd -l {q}"]),
+                )
             )
     np = facts.pairs("sudoers").get("nopasswd")
-    if np and np.isdigit() and int(np) > 0:
+    if np and DIGITS.match(np) and int(np) > 0:
         out.append(Finding(True, "管理者", f"パスワード無しの sudo が {np} 行（/etc/sudoers と sudoers.d）"))
 
 
@@ -865,11 +939,23 @@ def _check_doors(table: Table, host: str, facts: Facts, out: list[Finding]) -> N
             out.append(Finding(False, "入口", f"表にあって、Caddy の設定に見当たらない: {d['site']}"))
         return
     if not doors:
-        names = "、".join(st.name for st in sites)
+        names = "、".join("名が読めない入口" if st.name == UNREAD_SITE else st.name for st in sites)
         out.append(Finding(False, "入口", f"入口の表にこの機械が無い（入口 {len(sites)}: {names}）"))
         return
     by = {d["site"]: d for d in doors}
     for st in sites:
+        if st.name == UNREAD_SITE:
+            out.append(
+                Finding(
+                    True,
+                    "入口",
+                    f"名が読めない入口（環境変数や ASCII でない名。{st.what()}）",
+                    [
+                        "# Caddyfile でこの入口の名を見る。入口の表と突き合わせるには、名を書いた形（環境変数でない）にする"
+                    ],
+                )
+            )
+            continue
         d = by.get(st.name)
         if d is None:
             out.append(
@@ -924,7 +1010,7 @@ def _check_doors(table: Table, host: str, facts: Facts, out: list[Finding]) -> N
         else:
             label = {"public": "誰でも", "gate": "Caddy が確かめる", "lan": "網で絞る"}[d["auth"]]
             out.append(Finding(False, "入口", f"{st.name}: {label}（{st.what()}。{who}）"))
-    seen = {st.name for st in sites}
+    seen = {st.name for st in sites} - {UNREAD_SITE}  # 名を伏せた入口は、表のどの入口とも合わせない
     for d in doors:
         if d["site"] not in seen:
             out.append(
@@ -978,7 +1064,7 @@ def check(
     ld = facts.pairs("load")
     if ld:
         mem = ""
-        if ld.get("MemTotal", "").isdigit() and ld.get("MemAvailable", "").isdigit():
+        if DIGITS.match(ld.get("MemTotal", "")) and DIGITS.match(ld.get("MemAvailable", "")):
             tot, av = int(ld["MemTotal"]) // 1048576, int(ld["MemAvailable"]) // 1048576  # kB → GB
             mem = f"、メモリ {tot - av}/{tot} GB"
         out.append(
@@ -1000,7 +1086,7 @@ def check(
                     ["sudo apt update && sudo apt full-upgrade"],
                 )
             )
-        if up.get("lists", "").isdigit() and up.get("now", "").isdigit():
+        if DIGITS.match(up.get("lists", "")) and DIGITS.match(up.get("now", "")):
             days = (int(up["now"]) - int(up["lists"])) // 86400
             if days >= OLD_LISTS_DAYS:
                 out.append(
@@ -1140,7 +1226,7 @@ def check(
                 True,
                 "サービス",
                 f"落ちている: {unit.strip()}",
-                [f"systemctl status {unit.strip()}   # 理由を見る"],
+                _named(UNIT, unit.strip(), lambda q: [f"systemctl status {q}   # 理由を見る"]),
             )
         )
     for key, sec, ctl in (
@@ -1166,7 +1252,7 @@ def check(
             out.append(Finding(False, "サービス", f"表の {len(want)} 件が動いている（{', '.join(want)}）"))
     for line in facts.lines("disk"):
         cols = line.split()
-        if len(cols) == 2 and cols[1].rstrip("%").isdigit() and int(cols[1].rstrip("%")) >= DISK_FULL:
+        if len(cols) == 2 and DIGITS.match(cols[1].rstrip("%")) and int(cols[1].rstrip("%")) >= DISK_FULL:
             out.append(Finding(True, "盤", f"{cols[0]} が {cols[1]}"))
     active = {ln.strip().removesuffix(".timer") for ln in facts.lines("timers")}
     want_t = m.get("timers", [])
@@ -1198,8 +1284,8 @@ def check(
                 )
             )
     er = facts.pairs("errors")
-    if er.get("err7d", "").isdigit():
-        tail = f"、ssh の失敗 {er['sshfail7d']}" if er.get("sshfail7d", "").isdigit() else ""
+    if DIGITS.match(er.get("err7d", "")):
+        tail = f"、ssh の失敗 {er['sshfail7d']}" if DIGITS.match(er.get("sshfail7d", "")) else ""
         who = "" if facts.root else "（root でない写しで読めた分）"
         out.append(Finding(False, "記録", f"この 7 日のエラーの行 {er['err7d']}{tail}{who}"))
     for line in facts.lines("data"):
@@ -1213,11 +1299,11 @@ def check(
                     ["# 盤が繋がっているか、道が合っているかを見る（mount、ls）"],
                 )
             )
-        elif cols[0] == "path" and len(cols) >= 3 and cols[2].isdigit():
+        elif cols[0] == "path" and len(cols) >= 3 and DIGITS.match(cols[2]):
             size = _size(int(cols[2]))
             rest = (
                 f"（その盤は {cols[3]} 使用、残り {_size(int(cols[4]))}）"
-                if len(cols) == 5 and cols[4].isdigit()
+                if len(cols) == 5 and DIGITS.match(cols[4])
                 else ""
             )
             out.append(Finding(False, "データ", f"{cols[1]}: {size}{rest}"))
@@ -1238,7 +1324,7 @@ def check(
         )
     elif crypt == "0":
         out.append(Finding(False, "盤", "暗号化されていない（持ち出す機械なら入れ直す時に。K-08）"))
-    elif crypt and crypt.isdigit() and m.get("encrypt") is True:
+    elif crypt and DIGITS.match(crypt) and m.get("encrypt") is True:
         out.append(Finding(False, "盤", "暗号化されている（表の通り）"))
     for f in out:
         f.confirm = f.confirm or _needs_confirm(f)
@@ -1262,7 +1348,7 @@ def changes(before: list[Finding], after: list[Finding]) -> tuple[list[Finding],
 
 
 def previous_facts(d: Path, host: str) -> Path | None:
-    files = sorted((Path(d) / FACTS_DIR).glob(f"{host}-*.txt"))
+    files = _facts_files(d, host)
     return files[-2] if len(files) >= 2 else None
 
 

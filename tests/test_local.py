@@ -37,6 +37,10 @@ def fake_claude(tmp_path: Path, answer: dict | None = None, is_error: bool = Fal
         "import json, sys\n"
         f"open({str(tmp_path / 'args.json')!r}, 'w').write(json.dumps(sys.argv[1:], ensure_ascii=False))\n"
         f"open({str(tmp_path / 'stdin.txt')!r}, 'w').write(sys.stdin.read())\n"
+        # 手引きは --system-prompt-file の一時のファイル（走り終えると消える）。中身を system.txt に写す
+        "a = sys.argv[1:]\n"
+        "if '--system-prompt-file' in a:\n"
+        f"    open({str(tmp_path / 'system.txt')!r}, 'w').write(open(a[a.index('--system-prompt-file') + 1]).read())\n"
         f"print(json.dumps({json.dumps(out, ensure_ascii=False)!r} and {out!r}, ensure_ascii=False))\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -73,10 +77,10 @@ def test_read_parses_demotes_and_sorts(tmp_path, folder, monkeypatch):
     assert got.lines[-1].confidence is not None and "刈るべき" in got.lines[-1].text
     args = json.loads((tmp_path / "args.json").read_text())
     assert args[0] == "-p"
-    assert "--system-prompt" in args and "読み方であって" in args[args.index("--system-prompt") + 1]
+    assert "--system-prompt-file" in args and "読み方であって" in (tmp_path / "system.txt").read_text()
     assert args[args.index("--model") + 1] == "opus"
     assert args[args.index("--tools") + 1] == "Read"
-    assert args[1] == "--system-prompt"  # 文は引数に無い
+    assert args[1] == "--system-prompt-file"  # 文は引数に無い
     prompt = (tmp_path / "stdin.txt").read_text()
     assert str(folder.root / "photos/2026-11-05/142107.jpg") in prompt
     assert "(142107)" in prompt and "土は固い" in prompt and "前の観察はありません" in prompt
@@ -162,7 +166,7 @@ def test_raw_dir_keeps_what_was_sent_and_returned(tmp_path, folder, monkeypatch)
     meta = json.loads((raw / "meta.json").read_text())
     assert meta["model"] == ["claude-opus-5-5"] and meta["photos"] == obs.photos
     assert len(meta["skill_hash"]) == 16 and meta["skill_hash"] == local.skill_hash(folder)
-    assert "<system.md>" in meta["command"] and "<prompt.md>" not in meta["command"]
+    assert "--system-prompt-file" in meta["command"] and "<prompt.md>" not in meta["command"]
     assert meta["stdin"] == "prompt.md"
     assert json.loads((raw / "answer.json").read_text())["structured_output"] == ANSWER
     # 手引きを直すとハッシュが変わる
@@ -226,7 +230,7 @@ def test_plan_prompt_and_plan(tmp_path, folder, monkeypatch):
         "next_to_observe",
     ]  # 09 の順。判定の形の ground は uncertain に
     args = json.loads((tmp_path / "args.json").read_text())
-    system = args[args.index("--system-prompt") + 1]
+    system = (tmp_path / "system.txt").read_text()
     assert "読み方であって" in system and "09 栽培計画" in system and "# 06 畑を読む" not in system
     schema = json.loads(args[args.index("--json-schema") + 1])
     assert "mix" in schema["properties"]["lines"]["items"]["properties"]["key"]["enum"]
@@ -287,7 +291,7 @@ HOSTILE = ["--version", "--permission-mode bypassPermissions", "-x", "北の草�
 def test_talk_command_keeps_text_out_of_argv(text):
     cmd = local.talk_command("claude", text, "system", "s-1", "opus")
     assert cmd.text == text
-    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt"
+    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt-file"
     assert text not in cmd and not any(text in a for a in cmd)
 
 
@@ -295,7 +299,7 @@ def test_talk_command_keeps_text_out_of_argv(text):
 def test_read_command_keeps_text_out_of_argv(text):
     cmd = local._command("claude", text, "system", {"type": "object"}, "opus", "low")
     assert cmd.text == text
-    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt"
+    assert cmd[:2] == ["claude", "-p"] and cmd[2] == "--system-prompt-file"
     assert text not in cmd and not any(text in a for a in cmd)
 
 

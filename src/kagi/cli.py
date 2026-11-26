@@ -20,7 +20,7 @@ INVENTORY_TEMPLATE = """\
 # id = "deb2-seed-env"          # 一意の名
 # kind = "token"                # password | token | key | cert | passphrase | other
 # where = "deb2:/etc/seed/env"  # 置き場。機械:パス か 紙/金庫 の名。値ではない
-# holder = "yniji"              # 持つ人
+# holder = "kakari"              # 持つ人
 # role = "seed のサーバーが Claude を呼ぶ"   # 一つの役（K-01）
 # made = 2026-11-04             # 作った日
 # expires = 2027-05-04          # 期限
@@ -54,7 +54,7 @@ MACHINES_TEMPLATE = """\
 # os = "debian-13"
 # users = ["dev"]               # 入れてよい人（アカウント）
 # admins = ["dev"]              # sudo を持ってよい人。入れる時は先頭が最初の管理者
-# keys = ["yniji-debpc"]        # 入れてよい鍵（下の [[key]] の id）
+# keys = ["kakari-debpc"]        # 入れてよい鍵（下の [[key]] の id）
 # hostkey = "SHA256:…"          # 機械の鍵（ed25519）の指紋。機械の画面で見て書く
 # services = ["seed", "caddy"]  # 動いているべきサービス（systemd）。止まっていたら直す手が出る
 # user_services = ["glimmer"]   # 写しを取る人の systemd（systemctl --user）で動いているべき物
@@ -72,8 +72,8 @@ MACHINES_TEMPLATE = """\
 # auth = "app"                  # public（誰でも）| app（裏のアプリが確かめる）| gate（Caddy が確かめる）| lan（網で絞る）
 #
 # [[key]]
-# id = "yniji-debpc"            # 在庫表（inventory.toml）にも同じ id で一件書く
-# holder = "yniji"              # 持つ人
+# id = "kakari-debpc"            # 在庫表（inventory.toml）にも同じ id で一件書く
+# holder = "kakari"              # 持つ人
 # pub = "~/.ssh/id_ed25519.pub" # 公開鍵のファイル。kagi は .pub だけを読む
 # fingerprint = "SHA256:…"      # 指紋（pub があれば要らない。kagi key fingerprint FILE.pub で出る）
 """
@@ -419,7 +419,7 @@ def cmd_weekly(args) -> int:
     if failed:
         text += "\n## 写しが取れなかった機械\n\n" + "\n".join(failed) + "\n"
     out = d / f"weekly-{dt.date.today().isoformat()}.md"
-    out.write_text(text, "utf-8")
+    machine.write_private(out, text)  # 機械の名、口、鍵の id が入る
     print(text)
     _err(f"書いた: {out}")
     return 0

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -21,7 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
-from starlette.datastructures import UploadFile
+from starlette.datastructures import MutableHeaders, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .. import __version__, index, lang, local
@@ -34,7 +35,15 @@ from . import home as H
 from . import publish as P
 from . import read as RD
 from . import talk as TK
-from .limits import PHOTO_MAX, PHOTOS_MAX, PHOTOS_TOTAL_MAX, LimitReached, Limits, net_of
+from .limits import (
+    PHOTO_MAX,
+    PHOTOS_MAX,
+    PHOTOS_TOTAL_MAX,
+    RESERVE_USD,
+    LimitReached,
+    Limits,
+    net_of,
+)
 from .settings import Settings
 
 # 鍵が無い口の 503 の文（来た人がアプリやブラウザーで見る）。error の語（read_unavailable など）は変えない
@@ -140,6 +149,56 @@ class ConnectBody(BaseModel):
     invite: str | None = None
 
 
+STATIC_NAME_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")  # /static/ の名（区切りも頭の . も入らない）
+
+
+def static_name_ok(name: str) -> bool:
+    """/static/ で開いてよい名の形か。全体一致（終わりの改行も通さない）。"""
+    return STATIC_NAME_RE.fullmatch(name) is not None
+
+
+SHA_RE = re.compile(r"[0-9a-fA-F]{64}")
+SHA_BODY_MAX = 1024  # 載せるの本文（{"sha256": ...} だけ）
+
+
+async def _sha_of(request: Request) -> str | None:
+    """載せるの本文の sha256（小文字の 16 進 64 字）。無い・形が違う・大きすぎれば None。"""
+    raw = bytearray()
+    try:
+        async for chunk in _counted(request.stream(), SHA_BODY_MAX):
+            raw += chunk
+        data = json.loads(bytes(raw))
+    except (TooLarge, ValueError):
+        return None
+    sha = data.get("sha256") if isinstance(data, dict) else None
+    if not isinstance(sha, str) or SHA_RE.fullmatch(sha) is None:
+        return None
+    return sha.lower()
+
+
+class NoSniff:
+    """全部の答えに X-Content-Type-Options: nosniff（検-015、検-033）。ブラウザーに中身の種類を当てさせない。
+
+    CSP は頁（_html）にだけ付け、こちらは JSON もファイルも誤りも。HSTS は前に立つ Caddy が付ける。
+    中身を貯めない形（ASGI のまま）なので、動画の受け取りや大きなファイルの答えも流れたまま。
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def put(message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Content-Type-Options"] = "nosniff"
+            await send(message)
+
+        await self.app(scope, receive, put)
+
+
 def _html(text: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(text, status_code=status, headers={"Content-Security-Policy": CSP})
 
@@ -217,6 +276,8 @@ def _invite(
         return closed
     who, why = settings.who(code)
     actor = "?"
+    if who is None and why in ("expired", "revoked"):
+        actor = settings._tokens.name_of(code or "") or "?"  # 台帳の行に合った物は、その行の呼び名で書く
     if who is not None and "admin" not in who.scopes and not (who.scopes & set(need)):
         actor = _actor(who)  # 範囲の外は、分かった呼び名で書く
         who, why = None, "scope"  # admin は member の事も全部できる
@@ -246,6 +307,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     client = anthropic.AsyncAnthropic(api_key=settings.api_key, timeout=180.0) if settings.api_key else None
 
     app = FastAPI(title="seed", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(NoSniff)
     app.state.settings = settings
     app.state.limits = limits
     app.state.client = client
@@ -366,52 +428,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if front[k] is not None and not ok(front[k]):
                 return _error(400, "bad_front", detail=f"{k} の形が違う")
 
+        # 費用の見込みを取り置く（Claude の鍵で呼ぶ時。家の PC の Claude Code は費用を数えない）
+        reserve = RESERVE_USD if home is None or local.available() is None else 0.0
         try:
-            limits.take(token, _client_ip(request))
+            hold = limits.take(token, _client_ip(request), reserve)
         except LimitReached as e:
             return _error(429, "limit", kind=e.kind, detail="今日はここまで")
 
-        if home is not None:
-            field = str(form.get("field") or "")
-            return await _read_home(photos, center, record, ask, language, field)
-        data = await run_in_threadpool(L.data_lines, *center, language) if center else []
-        try:
-            reading = await RD.read(
-                app.state.client,
-                model=settings.model,
-                skill_dir=settings.skill_dir,
-                photos=photos,
-                data=data,
-                place_data=place_data,
-                previous=previous,
-                record=record,
-                language=language,
-                ask=ask,
-                names=[Path(f.filename or "").stem for f in uploads],
-                **front,
-                context=context,
-            )
-        except RD.ReadError as e:
-            limits.spend(e.usage)
-            headers = {"Retry-After": e.retry_after} if e.retry_after else None
-            resp = _error(e.status, "read_failed", kind=e.kind)
-            if headers:
-                resp.headers.update(headers)
-            return resp
-        cost = limits.spend(reading.usage)
-        log.info("read model=%s photos=%d usd=%.4f", reading.model, len(photos), cost)
-        out = {
-            "lines": [{"key": x.key, "text": x.text, "confidence": x.confidence} for x in reading.lines],
-            "data": [{"key": x.key, "text": x.text} for x in data],
-            "model": reading.model,
-            "usage": reading.usage,
-            "markdown": "" if reading.refused else RD.markdown(reading.model, reading.lines, data),
-        }
-        if reading.refused:
-            out.update(refused=True, category=reading.category)
-        return out
+        with hold:  # 実際の値で直さずに抜けた時（呼べなかった、途中で落ちた）は取り置きを戻す
+            if home is not None:
+                field = str(form.get("field") or "")
+                return await _read_home(photos, center, record, ask, language, field, hold)
+            data = await run_in_threadpool(L.data_lines, *center, language) if center else []
+            try:
+                reading = await RD.read(
+                    app.state.client,
+                    model=settings.model,
+                    skill_dir=settings.skill_dir,
+                    photos=photos,
+                    data=data,
+                    place_data=place_data,
+                    previous=previous,
+                    record=record,
+                    language=language,
+                    ask=ask,
+                    names=[Path(f.filename or "").stem for f in uploads],
+                    **front,
+                    context=context,
+                )
+            except RD.ReadError as e:
+                hold.spend(e.usage)
+                headers = {"Retry-After": e.retry_after} if e.retry_after else None
+                resp = _error(e.status, "read_failed", kind=e.kind)
+                if headers:
+                    resp.headers.update(headers)
+                return resp
+            cost = hold.spend(reading.usage)
+            log.info("read model=%s photos=%d usd=%.4f", reading.model, len(photos), cost)
+            out = {
+                "lines": [{"key": x.key, "text": x.text, "confidence": x.confidence} for x in reading.lines],
+                "data": [{"key": x.key, "text": x.text} for x in data],
+                "model": reading.model,
+                "usage": reading.usage,
+                "markdown": "" if reading.refused else RD.markdown(reading.model, reading.lines, data),
+            }
+            if reading.refused:
+                out.update(refused=True, category=reading.category)
+            return out
 
-    async def _read_home(photos, center, record, ask, language, field) -> JSONResponse | dict:
+    async def _read_home(photos, center, record, ask, language, field, hold) -> JSONResponse | dict:
         """家のサーバーの読み（設計書 §5.13）。写真と観察を畑に置き、PC の Claude Code（無ければ鍵）で読む。"""
         from .. import cli
         from .. import client as CL
@@ -455,9 +520,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     kind=obs.kind,
                 )
             except RD.ReadError as e:
-                limits.spend(e.usage)
+                hold.spend(e.usage)
                 return _error(e.status, "read_failed", kind=e.kind)
-            limits.spend(reading.usage)
+            hold.spend(reading.usage)
             if reading.refused:
                 return {"lines": [], "data": [], "model": reading.model, "usage": reading.usage,
                         "markdown": "", "refused": True, "category": reading.category}  # fmt: skip
@@ -595,26 +660,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _error(400, "bad_talk", detail=[str(e)])
         language = lang.normalize(str(body.get("language") or "")) or lang.FALLBACK
         try:
-            limits.take_talk((code or "").strip() or f"ip:{ip}")
+            hold = limits.take_talk((code or "").strip() or f"ip:{ip}", RESERVE_USD)
         except LimitReached as e:
             settings.journal.deny(ip, actor, "talk", f"断った: limit {e.kind}")
             return _error(429, "limit", kind=e.kind, detail=["今日はここまで"])
         settings.journal.record(actor, "talk", "通した")
-        try:
-            out = await TK.talk(
-                app.state.client,
-                model=settings.model,
-                skill_dir=settings.skill_dir,
-                language=language,
-                messages=messages,
-            )
-        except RD.ReadError as e:
-            limits.spend(e.usage)
-            resp = _error(e.status, "talk_failed", kind=e.kind)
-            if e.retry_after:
-                resp.headers["Retry-After"] = e.retry_after
-            return resp
-        cost = limits.spend(out["usage"])
+        with hold:  # 直さずに抜けた時は取り置きを戻す
+            try:
+                out = await TK.talk(
+                    app.state.client,
+                    model=settings.model,
+                    skill_dir=settings.skill_dir,
+                    language=language,
+                    messages=messages,
+                )
+            except RD.ReadError as e:
+                hold.spend(e.usage)
+                resp = _error(e.status, "talk_failed", kind=e.kind)
+                if e.retry_after:
+                    resp.headers["Retry-After"] = e.retry_after
+                return resp
+            cost = hold.spend(out["usage"])
         log.info("talk model=%s usd=%.4f", out["model"], cost)
         return out
 
@@ -913,7 +979,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/admin/tokens/revoke_all")
     async def admin_token_revoke_all(request: Request):
-        """押した本人の token を残して、生きている token を全部取り消す。記録には取り消した数を一行。"""
+        """押した token 一本だけを残して、生きている token を全部取り消す。記録には取り消した数を一行。
+
+        同じ呼び名のほかの token も取り消す（漏れた管理者の token を残さない。検-019）。押した token はハッシュで見分ける。
+        """
         action = "admin.token_revoke_all"
         who = _invite(
             settings, request, request.headers.get("x-seed-invite"), action, need=("admin",), note=False
@@ -923,7 +992,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.tokens_path is None:
             return _error(503, "no_ledger", detail=[NO_LEDGER])
         try:
-            n = await run_in_threadpool(gate.revoke_all, settings.tokens_path, who)
+            keep = gate.code_hash(request.headers.get("x-seed-invite") or "")
+            n = await run_in_threadpool(gate.revoke_all, settings.tokens_path, keep)
         except gate.GateError as e:
             return _error(400, "token_rejected", detail=[str(e)])
         except OSError as e:
@@ -1048,7 +1118,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/admin/pending/{record_id}/approve")
     async def admin_approve(record_id: str, request: Request):
-        """預かった版を載せる（public/ に移し、索引と頁を作り直す）。記録には id を一行。"""
+        """預かった版を載せる（public/ に移し、索引と頁を作り直す）。記録には id を一行。
+
+        本文は {"sha256": 一覧の値}（読んだ版の印。検-040）。無い・形が違う → 400 bad_sha。
+        今の預かりと違う → 409 changed（読んだ後に送り直された版は載せない）。
+        """
         action = "admin.approve"
         who = _invite(
             settings,
@@ -1061,8 +1135,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if not isinstance(who, str):
             return who
+        sha = await _sha_of(request)
+        if sha is None:
+            settings.journal.record(who or "?", action, f"{record_id[:80]} 断った: bad_sha")
+            return _error(400, "bad_sha", detail=['本文は {"sha256": 預かりの一覧の値}'])
         try:
-            await run_in_threadpool(P.approve, settings, record_id)
+            await run_in_threadpool(P.approve, settings, record_id, sha)
+        except P.Changed as e:
+            settings.journal.record(who or "?", action, f"{record_id[:80]} 断った: changed")
+            return _error(409, "changed", detail=e.reasons)
         except P.PublishError as e:
             settings.journal.record(who or "?", action, f"{record_id[:80]} 断った: {e.status}")
             return _error(e.status, "approve_rejected", detail=e.reasons)
@@ -1159,9 +1240,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/static/{name}")
     async def static_file(name: str):
-        """入口の写真（開発中の確認用。本番は Caddy が site/static/ を配る）。"""
-        path = pages.STATIC / name
-        if "/" in name or name.startswith(".") or not path.is_file():
+        """入口の写真（開発中の確認用。本番は Caddy が site/static/ を配る）。
+
+        門の外の口なので、名は決めた形だけ。Windows では `\\` が区切りで、右が絶対の道なら左が捨てられる（検-036）。
+        開く前に、解いた道が STATIC の中に在る事も見る（中の繋ぎが外を指す時も断る）。
+        """
+        if not static_name_ok(name):
+            return _error(404, "not_found")
+        root = pages.STATIC.resolve()
+        try:
+            path = (root / name).resolve()
+        except (OSError, RuntimeError):
+            return _error(404, "not_found")
+        if path.parent != root or not path.is_file():
             return _error(404, "not_found")
         return FileResponse(path)
 

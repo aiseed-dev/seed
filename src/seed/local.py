@@ -18,7 +18,10 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+
+import yaml
 
 from . import fieldctx, photos
 from . import handbook as HB
@@ -137,13 +140,17 @@ def prompt(folder: Folder, obs: Observation, previous: Observation | None) -> st
         "## 写真（撮った順。括弧は行の中で指す名と、EXIF にあれば撮った方角）",
     ]
     for rel in obs.photos:
+        try:
+            path = photos.in_folder(folder, rel)  # フォルダーの外を指す道（.. や絶対の道）の写真は渡さない
+        except photos.PhotoError:
+            continue
         word = None
         try:
-            word = photos.direction_word(photos.exif_info(folder.root / rel).heading, obs.language)
+            word = photos.direction_word(photos.exif_info(path).heading, obs.language)
         except photos.PhotoError:
             pass
         facing = f"、{word}向き" if word and obs.language == "ja" else f", facing {word}" if word else ""
-        lines.append(f"- {folder.root / rel}  ({Path(rel).stem}{facing})")
+        lines.append(f"- {path}  ({Path(rel).stem}{facing})")
     lines += ["", "## 前書き", f"- date: {obs.date}", f"- time: {obs.time}", f"- kind: {obs.kind}"]
     if obs.ask:
         lines.append(f"- ask: {', '.join(obs.ask)}")
@@ -185,25 +192,60 @@ def prompt(folder: Folder, obs: Observation, previous: Observation | None) -> st
     return "\n".join(lines) + "\n"
 
 
+# 引数の中の、手引きの一時のファイルの道の置き場。_run が本当の道に替える
+SYSTEM_FILE = "<system-prompt-file>"
+
+
 class Command(list):
-    """claude の引数の並び。渡す文は引数に入れず、text に持って標準入力で渡す（「--」で始まる文が旗と読まれないように）。"""
+    """claude の引数の並び。渡す文は引数に入れず、text に持って標準入力で渡す（「--」で始まる文が旗と読まれないように）。
+
+    手引きも引数に入れず system に持つ。_run が一時のファイルに書き、--system-prompt-file の後の SYSTEM_FILE を
+    その道に替える（Windows の命令の行の上限 32,767 字を手引きだけで超えるため。検-044 の W-1）。
+    """
 
     text: str = ""
+    system: str | None = None
 
 
-def _with_text(args: list[str], text: str) -> Command:
+def _with_text(args: list[str], text: str, system: str | None = None) -> Command:
     cmd = Command(args)
     cmd.text = text
+    cmd.system = system
     return cmd
+
+
+def _system_file(cmd: list[str]) -> str | None:
+    """手引きを一時のファイルに書き、引数の SYSTEM_FILE をその道に替える。返すのは道（消すため）。
+
+    mkstemp は毎回違う名で、O_EXCL で作り、許可は 600（ほかの利用者が読めない）。"""
+    system = getattr(cmd, "system", None)
+    if system is None or SYSTEM_FILE not in cmd:
+        return None
+    fd, path = tempfile.mkstemp(prefix="seed-system-", suffix=".md")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(system)
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    cmd[cmd.index(SYSTEM_FILE)] = path  # 本当に渡した引数を cmd に残す（write_raw の meta）
+    return path
 
 
 def _run(cmd: list[str], cwd: Path, timeout: float, env: dict[str, str] | None = None) -> dict:
     try:
+        system_path = _system_file(cmd)
+    except OSError as e:
+        raise LocalError("local_failed", str(e)) from e
+    try:
+        # 出力も入力も utf-8。Windows の既定（cp932 など）で読むと日本語の返事で止まる（W-5）
         proc = subprocess.run(
             cmd,
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
             env=env,
@@ -213,6 +255,9 @@ def _run(cmd: list[str], cwd: Path, timeout: float, env: dict[str, str] | None =
         raise LocalError("local_failed", f"timed out after {int(timeout)} s") from e
     except OSError as e:
         raise LocalError("local_failed", str(e)) from e
+    finally:
+        if system_path is not None:
+            Path(system_path).unlink(missing_ok=True)
     out = proc.stdout.strip()
     try:
         data = json.loads(out) if out else {}
@@ -272,10 +317,9 @@ def write_raw(
     (raw_dir / "system.md").write_text(system, encoding="utf-8")
     (raw_dir / "prompt.md").write_text(user, encoding="utf-8")
     (raw_dir / "answer.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    shown = ["<system.md>" if a == system else a for a in cmd]
     meta = {
         "when": dt.datetime.now().isoformat(timespec="seconds"),
-        "command": shown,
+        "command": list(cmd),  # 本当に渡した引数（手引きは一時のファイルの道。中身は system.md）
         "stdin": "prompt.md",  # 依頼は引数でなく標準入力で渡した
         "model": list((data.get("modelUsage") or {}).keys()),
         "usage": {"cost_usd": data.get("total_cost_usd"), "duration_ms": data.get("duration_ms")},
@@ -345,8 +389,8 @@ def _command(
     cmd = [
         exe,
         "-p",
-        "--system-prompt",
-        system,
+        "--system-prompt-file",
+        SYSTEM_FILE,
         "--output-format",
         "json",
         "--json-schema",
@@ -362,7 +406,7 @@ def _command(
         cmd += ["--model", model]
     if effort:
         cmd += ["--effort", effort]
-    return _with_text(cmd, user)
+    return _with_text(cmd, user, system)
 
 
 def _check(data: dict) -> None:
@@ -408,7 +452,7 @@ def plan(
     for path in reversed(paths):
         try:
             observations.append(Observation.read(path))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, yaml.YAMLError):  # 読めない一つは外す（錨・別名、大きすぎる前書き）
             continue
     user = plan_prompt(folder, plan, observations, cut)
     keys = CUT_KEYS if cut else R.PLAN_KEYS
@@ -609,7 +653,7 @@ def grow(
     for path in reversed(folder.list_observations()[-GROW_OBSERVATIONS:]):
         try:
             observations.append(Observation.read(path))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, yaml.YAMLError):  # 読めない一つは外す（錨・別名、大きすぎる前書き）
             continue
     user = grow_prompt(folder, plan, observations, max_scenes)
     cmd = _command(exe, user, system, grow_schema(max_scenes), model, effort)
@@ -838,8 +882,8 @@ def talk_command(
     cmd = [
         exe,
         "-p",
-        "--system-prompt",
-        system,
+        "--system-prompt-file",
+        SYSTEM_FILE,
         "--output-format",
         "json",
         "--restricted",
@@ -853,15 +897,37 @@ def talk_command(
         cmd += ["--resume", session]  # 同じ会話を続ける
     if model:
         cmd += ["--model", model]
-    return _with_text([*cmd, "--allowedTools", *allowed], text)
+    return _with_text([*cmd, "--allowedTools", *allowed], text, system)
+
+
+def talk_servers(folder: Folder) -> tuple[str, str]:
+    """話すを始めた時に効いている (サーバー, 描く機械)。
+
+    サーバーは SEED_SERVER_URL、無ければプロジェクトの seed.toml の server_url。描く機械は seed grow --draw が
+    --server の無い時に解く値（SEED_DRAW_URL → seed.toml の [grow] server）。無ければ空。
+    子の seed は SEED_FOLDER と cwd から同じプロジェクトの seed.toml を読むので、同じ値になる。"""
+    from . import draw
+    from . import settings as settings_mod
+
+    project = folder.project if folder.project is not None else folder.root
+    st = settings_mod.load(project, create=False)
+    return st.server, draw.server_url(None, st.extra) or ""
 
 
 def talk_env(folder: Folder) -> dict[str, str]:
-    """seed の命令が今のフォルダーを使い、この Python の seed が見つかるように。"""
+    """seed の命令が今のフォルダーを使い、この Python の seed が見つかるように。
+
+    SEED_TALK_SERVER に始めた時のサーバー、SEED_TALK_DRAW に描く機械を渡す。cli の送る命令は、送り先がこれと
+    違えば送らない（検-022。話すの Claude Code が --server-url、grow --draw --server や seed.toml の書き換えで、
+    token、招待コード、描く機械の token をよその先へ送れないように）。
+    """
     import sys
+
+    from .settings import ENV_TALK_DRAW, ENV_TALK_SERVER
 
     env = dict(os.environ)
     env["SEED_FOLDER"] = str(folder.root)
+    env[ENV_TALK_SERVER], env[ENV_TALK_DRAW] = talk_servers(folder)
     bindir = str(Path(sys.executable).parent)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     return env

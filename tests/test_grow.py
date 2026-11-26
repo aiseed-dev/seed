@@ -304,7 +304,7 @@ def test_local_path_with_fake_run(field, monkeypatch, capsys):
     cmd = calls["cmd"]
     user = cmd.text
     assert "## Plan" in user and "ライムギかエンバク" in user and "最大 3" in user and "地名" in user
-    assert "09 栽培計画" in cmd[cmd.index("--system-prompt") + 1]
+    assert "09 栽培計画" in cmd.system
     schema = json.loads(cmd[cmd.index("--json-schema") + 1])
     item = schema["properties"]["scenes"]["items"]
     assert schema["properties"]["scenes"]["maxItems"] == 3 and item["additionalProperties"] is False

@@ -219,7 +219,8 @@ def mp4_where(path: Path) -> dict:
                                     if -90 <= lat <= 90 and -180 <= lon <= 180:
                                         out["lat"], out["lon"] = lat, lon
                 break
-    except (OSError, struct.error, IndexError):
+    except (OSError, struct.error, IndexError, OverflowError, ValueError):
+        # 頭の値が大きすぎて日付にできない物（OverflowError）も、読めない物としてその一本だけ外す（検-032）
         return out
     return out
 

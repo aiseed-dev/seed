@@ -41,7 +41,7 @@ def load(path: Path) -> list[dict]:
 
 def _split_addr(local: str) -> tuple[str, int] | None:
     addr, sep, port = local.rpartition(":")
-    if not sep or not port.isdigit():
+    if not sep or not (port.isascii() and port.isdigit()):
         return None
     addr = addr.strip("[]")
     addr = addr.split("%", 1)[0]  # 127.0.0.53%lo

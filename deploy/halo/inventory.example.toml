@@ -10,7 +10,7 @@
 id = "halo-glimmer-token"
 kind = "token"
 where = "halo:/etc/caddy/halo.env の HALO_GLIMMER_TOKEN（形 B なら halo:/etc/credstore.encrypted/halo-glimmer-token）。呼ぶ側: 無し（2026-11-11 に fieldnotes を seed に一本化した時、Glimmer の読みは外した）"
-holder = "yniji"
+holder = "kakari"
 role = "halo の :11444（Glimmer、llama-server）に入る。他の口には効かない（K-01）"
 # made = 2026-11-XX       # 作った日
 # expires = 2027-02-XX    # 期限。AI の token は短く（K-05）
@@ -22,7 +22,7 @@ leaked = "止める（halo.env を新しい値にして restart。古い値は�
 id = "halo-sd-token"
 kind = "token"
 where = "halo:/etc/caddy/halo.env の HALO_SD_TOKEN（形 B なら halo:/etc/credstore.encrypted/halo-sd-token）。呼ぶ側: seed の [grow] token か SEED_DRAW_TOKEN（未。seed のコードがまだ送らない）"
-holder = "yniji"
+holder = "kakari"
 role = "halo の :11445（sd-server、seed grow --draw の絵）に入る。他の口には効かない（K-01）"
 # made = 2026-11-XX
 # expires = 2027-02-XX

@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import contextvars
 import datetime as dt
+import ipaddress
 import json
+import os
 import re
 import shutil
 import sys
@@ -39,6 +41,7 @@ from .records import (
     Plan,
     Public,
     coarse_coord,
+    one_line,
     parse_asks,
     photo_rel,
     public_photo_name,
@@ -132,9 +135,26 @@ def split_tags(text: str | None) -> list[str]:
     return [t for t in TAG_SPLIT_RE.split(text or "") if t]
 
 
-def default_lines(obs: Observation) -> list[Line]:
-    """公開に入れる既定の行: 判定の付いた読み、data、record。"""
-    return [l for l in obs.reading if l.judged] + list(obs.data) + list(obs.record)
+# 場所の行が細かさで何の段に当たるか（settings.PLACE_LEVELS の並び。その先の "parcel" は一筆で、どの段より細かい）。
+# place_name は照会の住所で、都道府県・市町村・大字（lv01Nm）まで書く。parcel は筆ポリゴン（id と面積）。
+# 地物への距離と方角（hazard、history）は、どの段に当たるかが文書から決まらないので、ここに置かない（検-042）
+PLACE_KEY_LEVEL = {"place_name": "oaza", "parcel": "parcel"}
+
+
+def finer_than(key: str, level: str) -> bool:
+    """data 行の key が、公開の場所の粗さ level より細かい場所を言うか。"""
+    order = [*settings_mod.PLACE_LEVELS, "parcel"]
+    at = PLACE_KEY_LEVEL.get(key)
+    if at is None:
+        return False
+    top = order.index(level) if level in order else order.index("city")
+    return order.index(at) > top
+
+
+def default_lines(obs: Observation, place_level: str | None = None) -> list[Line]:
+    """公開に入れる既定の行: 判定の付いた読み、data、record。place_level より細かい場所の data 行は外す。"""
+    data = [l for l in obs.data if not (place_level and finer_than(l.key, place_level))]
+    return [l for l in obs.reading if l.judged] + data + list(obs.record)
 
 
 def make_public(
@@ -176,7 +196,7 @@ def make_public(
         if loc:
             pub.coord = coarse_coord(loc["center"])
     for i, obs in enumerate(observations):
-        lines = default_lines(obs) if selected is None else selected[i]
+        lines = default_lines(obs, st.place_level) if selected is None else selected[i]
         if lines:
             pub.add(obs, lines)
     by_day: dict[str, list[str]] = {}
@@ -251,6 +271,34 @@ def home_photos(folder: Folder, obs: Observation, sources: list[Path | str] | No
     return [(folder.root / r).read_bytes() for r in obs.photos]
 
 
+def check_talk_server(server: str) -> None:
+    """話すの Claude Code から打たれた時（SEED_TALK_SERVER が在る）、送り先が話すを始めた時のサーバーと違えば止める。
+
+    送り先は --server-url、SEED_SERVER_URL、seed.toml の server_url を解いた後の物（Settings.server）。
+    人が打つ時（環境変数が無い）は何もしない。違えば ClientError（送る前に。呼ぶ側の誤りの扱いで一行出る）。
+    """
+    from .client import ClientError
+
+    want = os.environ.get(settings_mod.ENV_TALK_SERVER)
+    if want is not None and server.rstrip("/") != want.rstrip("/"):
+        raise ClientError("talk_server_differs", "not the server the talk started with", f"{server} ≠ {want}")
+
+
+def read_parts(folder: Folder, obs: Observation, home: bool) -> dict:
+    """サーバーの読みに写真と一緒に送る物。read_on_server と、送る前の一行（_sending_line）が同じ物を見る。"""
+    from . import fieldctx
+
+    prev = folder.previous_observation(obs)  # 同じ場所の直前の観察。あれば読みに change が付く
+    return {
+        "center": obs.location["center"] if obs.location else None,
+        "place_data": folder.place_data(),
+        # 場所について本人が確かめたことも、本人の言葉として渡す。家のサーバーは観察に書くので観察の行だけ
+        "record": obs.record if home else [*folder.place_record(), *obs.record],
+        "previous": prev.render() if prev else None,
+        "context": "\n".join(fieldctx.lines(folder, obs, prev)) or None,
+    }
+
+
 def read_on_server(
     st: Settings, folder: Folder, obs: Observation, sources: list[Path | str] | None = None
 ) -> None:
@@ -259,27 +307,25 @@ def read_on_server(
     家のサーバー（seed home。設計書 §5.13）には、写真を縮めずに（sources があれば撮った元を）送り、
     畑の名を添える。写真と観察の本物は PC に置かれる。
     """
-    from . import client, fieldctx, photos
+    from . import client, photos
 
-    center = obs.location["center"] if obs.location else None
-    prev = folder.previous_observation(obs)  # 同じ場所の直前の観察。あれば読みに change が付く
     before = list(obs.reading)
     home = client.is_home(st.server)
+    part = read_parts(folder, obs, home)
     with client.Client(st.server, st.token, st.language, invite=st.invite) as c:
         reading = c.read(
             home_photos(folder, obs, sources) if home else photos.shrunk(folder, obs),
-            center,
-            folder.place_data(),
-            # 場所について本人が確かめたことも、本人の言葉として渡す。家のサーバーは観察に書くので観察の行だけ
-            obs.record if home else [*folder.place_record(), *obs.record],
-            previous=prev.render() if prev else None,
+            part["center"],
+            part["place_data"],
+            part["record"],
+            previous=part["previous"],
             ask=obs.ask,
             names=[Path(r).stem for r in obs.photos],
             field=(folder.root.name if folder.project is not None else "") if home else None,
             date=obs.date,
             time=obs.time,
             kind=obs.kind,
-            context="\n".join(fieldctx.lines(folder, obs, prev)) or None,
+            context=part["context"],
         )
     client.apply_reading(obs, reading)
     keep_model_lines(obs, before)
@@ -307,6 +353,8 @@ def identify_photos(
     if not chosen:
         raise identify.IdentifyError("identify_no_photos", "no photos")
     how = via or ("local" if identify.available() else "server")
+    if how != "local":
+        check_talk_server(st.server)
     raw_dir = folder.raw_dir(obs) if keep_mod.raw(st.keep) else None
     today = dt.date.today().isoformat()
     added: list[Line] = []
@@ -777,6 +825,33 @@ def _fill_weather(folder: Folder, lg: str) -> None:
         _out(s("weather_filled", lg, n=n))
 
 
+def _sending_line(st: Settings, folder: Folder, obs: Observation, lg: str) -> str:
+    """サーバーへ送る前の一行: 送る先（URL の番地）と送る物（写真の枚数、縮めた物か、座標、一緒に送る物）。
+
+    一緒に送る物は read_parts の、空でない物だけ（送らない物は書かない）。"""
+    from urllib.parse import urlparse
+
+    from . import client
+
+    host = urlparse(st.server).netloc or st.server
+    home = client.is_home(st.server)
+    part = read_parts(folder, obs, home)
+    items = [
+        s(f"send_item_{k}", lg)
+        for k, v in (
+            ("coord", part["center"]),
+            ("place", part["place_data"]),
+            ("record", part["record"]),
+            ("previous", part["previous"]),
+            ("context", part["context"]),
+        )
+        if v
+    ]
+    more = s("send_and", lg) + s("send_sep", lg).join(items) if items else ""
+    key = "observe_send_home" if home else "observe_send"  # 家のサーバーには元の写真
+    return s(key, lg, host=host, n=len(obs.photos), coord=more)
+
+
 def cmd_observe(st: Settings, args) -> int:
     from . import photos
     from .client import ClientError
@@ -812,8 +887,16 @@ def cmd_observe(st: Settings, args) -> int:
         except (ClientError, photos.PhotoError) as e:
             _err(error_text(e, lg))
             code = 2
+    elif how == "server" and not st.invite:
+        # 招待コード（パスキーで受け取った token もここに入る）が無ければ、サーバーは断る。断られる前に写真と座標を
+        # 出さない（検-041。設計書 §6 の 1、2）。観察のファイルは書く
+        auto = not getattr(args, "server", False)
+        _err(s("observe_no_invite" if auto else "server_invite", lg))
+        code = 2
     elif how == "server":
         try:
+            check_talk_server(st.server)
+            _out(_sending_line(st, folder, obs, lg))
             read_on_server(st, folder, obs)
         except (ClientError, photos.PhotoError) as e:
             _err(error_text(e, lg, server=st.server))
@@ -934,7 +1017,9 @@ def cmd_mark(st: Settings, args) -> int:
     lg = st.language
     try:
         path, obs = _load_obs(st, args.observation)
-        obs.mark(args.key, args.verdict, args.reason, args.text)
+        # 理由は一行に（改行や行の区切りで、行や見出しを足させない。records.one_line）
+        reason = None if args.reason is None else one_line(args.reason)
+        obs.mark(args.key, args.verdict, reason, args.text)
     except FileNotFoundError:
         _err(s("observation_not_found", lg, name=args.observation))
         return 1
@@ -947,14 +1032,16 @@ def cmd_mark(st: Settings, args) -> int:
 
 
 def cmd_say(st: Settings, args) -> int:
+    import yaml
+
     lg = st.language
     try:
         path, obs = _load_obs(st, args.observation)
-        obs.say(args.key, args.text)
+        obs.say(args.key, one_line(args.text))  # 本人の文を一行に（行や見出しを足させない）
     except FileNotFoundError:
         _err(s("observation_not_found", lg, name=args.observation))
         return 1
-    except ValueError as e:
+    except (ValueError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
         _err(str(e))
         return 1
     obs.write(path)
@@ -991,6 +1078,7 @@ def publish_file(st: Settings, path: Path) -> int:
     if shots is None:
         return 1
     try:
+        check_talk_server(st.server)
         with client.Client(st.server, st.token, lg, invite=st.invite) as c:
             got = c.publish(text, shots)
     except client.ClientError as e:
@@ -1082,6 +1170,7 @@ def cmd_publish(st: Settings, args) -> int:
         return 1
     text = pub.render()
     try:
+        check_talk_server(st.server)
         with client.Client(st.server, st.token, lg, invite=st.invite) as c:
             got = c.publish(text, shots)
     except client.ClientError as e:
@@ -1176,10 +1265,22 @@ def cmd_photos(st: Settings, args) -> int:
     return 0
 
 
+def _is_loopback(host: str) -> bool:
+    """mcp_server.is_loopback と同じ見方（mcp の部品が無くても app は開くので、ここに置く）。"""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def cmd_app(st: Settings | None, args) -> int:
     from .app.main import run  # flet は app のときだけ読む
 
-    run(web=args.web, folder=args.folder, port=args.port, serve=args.serve)
+    if args.web and not _is_loopback(args.host):  # seed mcp --http --host と同じ形で一行（検-037）
+        _err(s("app_open_host", lang.default_language(None), host=args.host))
+    run(web=args.web, folder=args.folder, port=args.port, serve=args.serve, host=args.host)
     return 0
 
 
@@ -1557,6 +1658,12 @@ def grow_draw(st: Settings, args, folder: Folder, plan: Plan, lg: str) -> int:
     server = draw.server_url(args.server, st.extra)
     if not server:
         _err(s("draw_no_server", lg, env=draw.ENV_URL))
+        _out(s("grow_wrote_captions", lg, path=got.captions))
+        return 2
+    # 話すから呼ばれた時（SEED_TALK_SERVER が在る）、話すを始めた時の描く機械の外へは送らない（検-022）
+    want = os.environ.get(settings_mod.ENV_TALK_DRAW, "")
+    if os.environ.get(settings_mod.ENV_TALK_SERVER) is not None and server.rstrip("/") != want.rstrip("/"):
+        _err(error_text(ClientError("talk_draw_differs", "", f"{server} ≠ {want or '-'}"), lg))
         _out(s("grow_wrote_captions", lg, path=got.captions))
         return 2
     _out(s("draw_start", lg, server=server, n=sum(1 for sc in checked.scenes if sc.prompt)))
@@ -2359,6 +2466,7 @@ def parser() -> argparse.ArgumentParser:
         "--serve", action="store_true", help="やめた（人ごとに記録を置く Web 版）。一行知らせて終わる"
     )
     a.add_argument("--port", type=int, default=0)
+    a.add_argument("--host", default="127.0.0.1", help="--web で待つ番地（既定 127.0.0.1。この PC の中だけ）")
 
     og = sub.add_parser(
         "origin",

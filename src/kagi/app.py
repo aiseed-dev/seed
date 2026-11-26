@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hmac
 import os
+import secrets
 from pathlib import Path
 
 from kagi import admin, audit, inventory, machine, ports, report, scan, tokens
@@ -19,6 +21,7 @@ SEED_COLOR = "#5B7A3A"  # seed の theme と同じ種の色
 FONT = "Roboto"  # Flet 1.1 の既定の字体は日本語の字形を持たない（seed の theme.py と同じ理由）
 MAX_WIDTH = 900
 WEB_PORT_ENV = "KAGI_APP_WEB_PORT"  # 確かめる時だけ。あればブラウザのタブで開く（127.0.0.1 だけ）
+WEB_KEY_PARAM = "k"  # Web で開く時の一度きりの合言葉を載せる、URL の問いの部分の名
 
 
 def _inventory_card(d: Path, days: int, today: dt.date) -> dict:
@@ -215,7 +218,7 @@ def write_report(
         Path(d), days, ss_file, host, [str(p) for p in scan_paths] if scan_paths else None, today=today
     )
     out = Path(d) / f"report-{today.isoformat()}.md"
-    out.write_text(text, "utf-8")
+    machine.write_private(out, text)  # 機械の名、口、鍵の id が入る
     return out, text
 
 
@@ -340,12 +343,27 @@ def install_files(d: Path, host: str) -> list[Path]:
     return install.write(Path(d), machine.load(Path(d) / machine.FILENAME), host)
 
 
-def make_main(d: Path):
+def web_ok(page, key: str) -> bool:
+    """Web の繋ぎの URL の問いの部分に、起こした時に作った合言葉が在るか。
+
+    Flet 1.1 の Web では、繋いだ時の page.route にブラウザーの道と問いの部分が入り、page.query が読む。
+    """
+    try:
+        got = page.query.to_dict.get(WEB_KEY_PARAM, "")
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return isinstance(got, str) and hmac.compare_digest(got.encode("utf-8"), key.encode("utf-8"))
+
+
+def make_main(d: Path, web_key: str | None = None):
+    """画面の main。web_key があれば（Web で開く時）、合言葉の合わない繋ぎには何も出さない。"""
     import flet as ft
 
     d = Path(d)
 
     async def main(page: ft.Page) -> None:
+        if web_key is not None and not web_ok(page, web_key):
+            return  # 同じ PC のほかの利用者やプロセスが口に繋いでも、画面（管理者の token を使う物）を出さない
         page.title = "kagi"
         page.theme = ft.Theme(color_scheme_seed=SEED_COLOR, font_family=FONT)
         page.dark_theme = ft.Theme(color_scheme_seed=SEED_COLOR, font_family=FONT)
@@ -748,6 +766,11 @@ def make_main(d: Path):
                         return
                     try:
                         msg = await fn()
+                    except admin.Changed as ex:
+                        # 読んだ後に変わった。一覧を取り直す（新しい版をもう一度読んでから載せる）
+                        toast(str(ex))
+                        await gate_reload()
+                        return
                     except (admin.AdminError, inventory.Refused) as ex:
                         toast(str(ex))
                         render()
@@ -829,6 +852,11 @@ def make_main(d: Path):
 
         def opener(url: str):
             async def h(e) -> None:
+                c = conn()
+                # サーバーから来た URL は、https で、繋いでいる先と同じ host の時だけ開く
+                if c is None or not admin.same_site(url, c.url):
+                    toast("繋いでいる先と違う URL なので開きません")
+                    return
                 await ft.UrlLauncher().launch_url(url)
 
             return h
@@ -1082,8 +1110,9 @@ def make_main(d: Path):
                         rid, ft.TextField(label="戻す理由（送った人に届く。200 字まで）", max_length=200)
                     )
 
-                    async def ok(rid=rid) -> str | None:
-                        return await asyncio.to_thread(admin.approve_record, d, client(), rid)
+                    # 載せる時は、この画面に出した一件の印（読んだ版）をそのまま返す。取り直した値は使わない
+                    async def ok(rid=rid, sha=r["sha256"]) -> str | None:
+                        return await asyncio.to_thread(admin.approve_record, d, client(), rid, sha)
 
                     async def back(rid=rid, reason=reason) -> str | None:
                         msg = await asyncio.to_thread(
@@ -1101,7 +1130,11 @@ def make_main(d: Path):
                                 ft.TextButton(
                                     "閉じる" if opened else "読む", on_click=reader(rid, r["photos"])
                                 ),
-                                sure_button("載せる", "本当に載せる", ("approve", rid), ok),
+                                sure_button(
+                                    "載せる", "本当に載せる", ("approve", rid, r["sha256"]), ok
+                                )  # 印が変われば二度押しも初めから
+                                if r["sha256"]
+                                else muted(admin.OLD_SERVER_NO_SHA),
                             ],
                             wrap=True,
                             spacing=4,
@@ -1130,6 +1163,7 @@ def make_main(d: Path):
                 out.append(card("載せる前の記録", hc))
 
             rec: list[ft.Control] = []
+            c_now = conn()  # 頁を開く釦は、繋いでいる先と同じ host の URL にだけ付ける
             for r in admin.record_rows(data.get("records") or []):
                 rid = r["id"]
 
@@ -1137,7 +1171,7 @@ def make_main(d: Path):
                     return await asyncio.to_thread(admin.withdraw_record, d, client(), rid)
 
                 btns: list[ft.Control] = []
-                if r["url"]:
+                if r["url"] and c_now is not None and admin.same_site(r["url"], c_now.url):
                     btns.append(
                         ft.TextButton("頁を開く", icon=ft.Icons.OPEN_IN_NEW, on_click=opener(r["url"]))
                     )
@@ -1422,7 +1456,10 @@ def run(d: Path) -> None:
     import flet as ft
 
     port = os.environ.get(WEB_PORT_ENV, "").strip()
-    if port.isdigit():
-        ft.run(make_main(d), view=ft.AppView.WEB_BROWSER, host="127.0.0.1", port=int(port))
+    if port.isascii() and port.isdigit():
+        # Web の口は同じ PC の誰でも繋げるので、毎回作る一度きりの合言葉を URL に付ける（検-026）
+        key = secrets.token_urlsafe(32)
+        print(f"http://127.0.0.1:{int(port)}/?{WEB_KEY_PARAM}={key}", flush=True)
+        ft.run(make_main(d, web_key=key), view=ft.AppView.WEB_BROWSER, host="127.0.0.1", port=int(port))
     else:
         ft.run(make_main(d))

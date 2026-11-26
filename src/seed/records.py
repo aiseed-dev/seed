@@ -26,7 +26,12 @@ LINE_RE = re.compile(
     r"^- (?P<key>[a-z][a-z0-9_]*): (?P<text>.*?)"
     r"(?:\s+→ farmer: (?P<verdict>right|wrong)(?: \((?P<reason>.*)\))?)?$"
 )
-CONFIDENCE_RE = re.compile(r"\s*\[(?P<c>\d(?:\.\d{1,2})?)\]$")
+# Line.parse は LINE_RE と同じ読みを、二乗にならない手順でする（LINE_RE のまま読むと、空白の長い並びや
+# 「→ farmer: wrong (」の繰り返しで、位置ごとに行の終わりまで読み直す）
+_HEAD_RE = re.compile(r"- (?P<key>[a-z][a-z0-9_]*): ")
+_VERDICT_RE = re.compile(r"(?<!\s)\s++→ farmer: (?P<verdict>right|wrong)")  # 空白の並びの頭からだけ
+# 空白の並びの頭からだけ始める（並びの途中の位置ごとに空白を読み直して二乗にならない）
+CONFIDENCE_RE = re.compile(r"(?<!\s)\s*\[(?P<c>\d(?:\.\d{1,2})?)\]$")
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 VERDICTS = ("right", "wrong")
 EMPTY = "(none)"
@@ -173,16 +178,16 @@ class Line:
     @classmethod
     def parse(cls, s: str) -> Line | None:
         """一行を読む。行の形でなければ None。"""
-        m = LINE_RE.match(s.rstrip("\n"))
-        if not m:
+        got = _split_line(s.rstrip("\n"))
+        if not got:
             return None
-        text = m["text"]
+        key, text, verdict, reason = got
         conf = None
         cm = CONFIDENCE_RE.search(text)
         if cm:
             conf = float(cm["c"])
             text = text[: cm.start()]
-        return cls(m["key"], text, conf, m["verdict"], m["reason"])
+        return cls(key, text, conf, verdict, reason)
 
     def render(self) -> str:
         s = f"- {self.key}: {self.text}"
@@ -200,6 +205,31 @@ class Line:
     def same_statement(self, other: Line) -> bool:
         """key と text が同じか。判定を引き継ぐ条件。"""
         return self.key == other.key and self.text == other.text
+
+
+def _split_line(s: str) -> tuple[str, str, str | None, str | None] | None:
+    """LINE_RE.match と同じ (key, text, verdict, reason)。形でなければ None。
+
+    text は一番短い物（LINE_RE の .*?）: 前から順に「→ farmer: 判定」を見て、その後が行の終わりか
+    「 (理由)」で行が終わる物の最初で切る。text と理由は改行を含まない（LINE_RE の . と同じ）。
+    """
+    s = s.removesuffix("\n")  # LINE_RE の $ は終わりの改行一つの前でも当たる
+    h = _HEAD_RE.match(s)
+    if not h:
+        return None
+    rest = s[h.end() :]  # 切り出すので、rest の頭の空白の並びも頭から見える（後ろ読みに ": " が掛からない）
+    first_nl, last_nl = rest.find("\n"), rest.rfind("\n")
+    for m in _VERDICT_RE.finditer(rest):
+        if 0 <= first_nl < m.start():  # text に改行が入る。後の物も同じ
+            return None
+        e = m.end()
+        if e == len(rest):
+            return h["key"], rest[: m.start()], m["verdict"], None
+        if rest.startswith(" (", e) and rest.endswith(")") and len(rest) >= e + 3 and last_nl < e + 2:
+            return h["key"], rest[: m.start()], m["verdict"], rest[e + 2 : -1]
+    if first_nl >= 0:
+        return None
+    return h["key"], rest, None, None
 
 
 def parse_lines(block: str) -> list[Line]:
@@ -282,7 +312,9 @@ def sort_reading(lines: list[Line], keys: tuple[str, ...] = READING_KEYS) -> lis
 # ---------------------------------------------------------------- 前書きと見出し
 
 FRONT_RE = re.compile(r"\A---\n(?P<front>.*?)\n---\n?(?P<body>.*)\Z", re.DOTALL)
-HEADING_RE = re.compile(r"^## (?P<title>.+?)\s*$", re.MULTILINE)
+# 題は一字目か、空白でない字で終わる所でだけ切る（空白の並びの途中の位置ごとに、並びの終わりまで読み直さない）。
+# 当たる所と題は .+? の形と同じ
+HEADING_RE = re.compile(r"^## (?P<title>.(?:.*?\S)??)\s*$", re.MULTILINE)
 MODEL_IN_HEADING_RE = re.compile(r"^(?P<name>.+?) \((?P<arg>[^()]+)\)$")
 
 
@@ -301,11 +333,53 @@ def _plain(v):
     return v
 
 
+# 前書きの大きさの上限（UTF-8 の bytes）。sample/ と tests/ の中で一番大きい前書きは、テストで読む
+# handbooks/walk/SKILL.md の 2456 bytes（観察の前書きは sample/ の 272 bytes）。その 10 倍より上の切りの良い値
+FRONT_MAX = 32 * 1024
+# 前書きの入れ子の深さの上限（鍵と値の組と列の段の数。上の段の組を 1 段と数える）。
+# 深い入れ子は読む所（再帰）と書き戻す所（safe_dump）で RecursionError になるので、読む時に断る
+FRONT_DEPTH = 32
+
+
+class _FrontLoader(yaml.SafeLoader):
+    """前書きを読む。錨（&a）と別名（*a）は断る。別名を重ねると小さい文が読んだ後に大きく膨らむため。"""
+
+    depth = 0
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise yaml.composer.ComposerError(
+                None, None, "前書きに錨と別名（&、*）は使えない", event.start_mark
+            )
+        if not isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            return super().compose_node(parent, index)
+        if self.depth >= FRONT_DEPTH:  # 入れ子の段は、鍵と値の組と列の数で数える
+            raise yaml.composer.ComposerError(
+                None, None, f"前書きの入れ子は {FRONT_DEPTH} 段まで", event.start_mark
+            )
+        self.depth += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self.depth -= 1
+
+
+def load_front(text: str):
+    """外から来た前書きの YAML を読む。大きすぎる物、錨・別名の在る物、入れ子の深すぎる物は yaml.YAMLError。"""
+    if len(text.encode("utf-8")) > FRONT_MAX:
+        raise yaml.YAMLError(f"前書きは {FRONT_MAX} bytes まで")
+    try:
+        return yaml.load(text, Loader=_FrontLoader)  # SafeLoader を継いだ物
+    except RecursionError as e:  # 深さの上限より前に、ほかの形の再帰で尽きた時の備え
+        raise yaml.YAMLError("前書きの入れ子が深すぎる") from e
+
+
 def split_front(text: str) -> tuple[dict, str]:
     m = FRONT_RE.match(text)
     if not m:
         return {}, text
-    front = yaml.safe_load(m["front"]) or {}
+    front = load_front(m["front"]) or {}
     if not isinstance(front, dict):
         raise TypeError("前書きは鍵と値の組")
     return _plain(front), m["body"]
@@ -372,6 +446,44 @@ H_CHECKS = "Checks"
 CHECK_KEY_RE = re.compile(r"^h\d+\Z")
 CHECK_RESULTS = ("agrees", "disagrees", "cannot tell")
 TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\Z")
+DRIVE_RE = re.compile(r"^[A-Za-z]:")  # Windows の C: で始まる道（C:\… も C:a.jpg も）
+
+
+def photo_path_ok(rel: object) -> bool:
+    """観察の photos の一つが、フォルダーの中を指す相対の道か。
+
+    絶対の道（/…、C:…、\\…）、/ で分けた部分に .. の在る道、\\ を含む道は断る。. だけの部分と空の部分
+    （a//b、終わりの /）は通す（フォルダーの外を指さず、繋ぐ所で同じ道に解ける）。フォルダー / 道 で開くので、絶対の道だと
+    フォルダーが無視され、.. だと外へ出る。photos/<日>/<名> のほか observations/<id>.sam/<n>.jpg も通す。
+    """
+    if not isinstance(rel, str):  # 前書きは外から来る。字でない物（3、null）は、後で道を繋ぐ所で落ちる
+        return False
+    s = rel
+    return (
+        bool(s)
+        and not s.startswith("/")
+        and not DRIVE_RE.match(s)
+        and "\\" not in s
+        and ".." not in s.split("/")  # 部分が .. そのものの時だけ。IMG..jpg の様な名は通す
+    )
+
+
+def coord_ok(c: object) -> bool:
+    """[緯度, 経度] が int か float（bool は除く）の二つで、有限、緯度 ±90、経度 ±180 の中か。
+
+    字の数（"33.9"）は通さない。後の計算の所で落ちるため。
+    """
+    if not isinstance(c, (list, tuple)) or len(c) != 2:
+        return False
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in c):
+        return False
+    lat, lon = float(c[0]), float(c[1])
+    return math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180
+
+
+def one_line(text: object) -> str:
+    """本人の文を一行に（改行で行や見出しを足させない）。空白の並びは一つにする。"""
+    return " ".join(str(text or "").split())
 
 
 class JudgedLines:
@@ -482,6 +594,12 @@ class Observation(JudgedLines):
         bad = [a for a in self.ask if a not in ASKS]
         if bad:
             raise ValueError(f"ask は {ASKS}: {bad!r}")
+        bad = [p for p in self.photos if not photo_path_ok(p)]
+        if bad:
+            raise ValueError(f"photos はフォルダーの中の相対の道（.. と \\ と絶対の道は使えない）: {bad!r}")
+        center = self.location.get("center") if isinstance(self.location, dict) else None
+        if center is not None and not coord_ok(center):
+            raise ValueError(f"location の center は有限の [緯度, 経度]（±90、±180）: {center!r}")
 
     @property
     def filename(self) -> str:
@@ -888,8 +1006,11 @@ PUBLIC_REQUIRED = ("id", "place", "since", "name", "word")
 ID_RE = re.compile(r"^[a-z0-9-]+\Z")
 WORD_MAX = 200
 # 個人情報の形。公開ファイルの文にあれば止める
-PERSONAL_RE = re.compile(r"(\d{2,4}-\d{2,4}-\d{3,4}|[\w.+-]+@[\w-]+\.[\w.]+|〒?\d{3}-\d{4})")
-HTML_RE = re.compile(r"<[a-zA-Z/!][^>]*>")
+# メールの形は、名の頭の前に名の字が無い所からだけ始める（同じ字の長い並びで、始めの位置ごとに読み直して二乗にならない）
+PERSONAL_RE = re.compile(r"(\d{2,4}-\d{2,4}-\d{3,4}|(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.]+|〒?\d{3}-\d{4})")
+# 「<」と英字か / か ! の後に、どこかで「>」が在る文（タグの形）。一番前の「<英字」まで戻らずに進み、そこから次の「>」を
+# 探す形にして、「<a」の長い並びで始めの位置ごとに終わりまで読み直さない（search で在るかを見る形。当たる文は前と同じ）
+HTML_RE = re.compile(r"\A[^<]*+(?:<(?![a-zA-Z/!])[^<]*+)*+<[a-zA-Z/!][^>]*+>")
 
 # 公開の写真（記録の形 §5）。日の見出しの下の `- photo: <公開の名>`。名は手元の道から一つに決まる:
 # photos/2026-11-02/101500.jpg ↔ 2026-11-02_101500.jpg
@@ -925,6 +1046,16 @@ def photo_rel(name: str) -> str | None:
     """公開の名 → 手元の写真の相対の道（public_photo_name の逆）。形が違えば None。"""
     m = PUBLIC_PHOTO_REL_RE.match(name) if safe_photo_name(name) else None
     return f"photos/{m['day']}/{m['file']}" if m else None
+
+
+def _public_coord(v) -> list[float] | None:
+    """公開の coord を読む。無限、NaN、範囲の外は ValueError。数の数（二つか）は check() が見る。"""
+    if not v:
+        return None
+    coord = [float(c) for c in v]
+    if not all(math.isfinite(c) for c in coord) or (len(coord) == 2 and not coord_ok(coord)):
+        raise ValueError(f"coord は有限の数で、緯度 ±90、経度 ±180 の中: {v!r}")
+    return coord
 
 
 @dataclass
@@ -985,6 +1116,8 @@ class Public:
         if self.coord is not None:
             if len(self.coord) != 2:
                 bad.append("coord は [lat, lon]")
+            elif not coord_ok(self.coord):
+                bad.append("coord は有限の数で、緯度 ±90、経度 ±180 の中")
             elif any(round(c, 2) != c for c in self.coord):
                 bad.append("coord は小数 2 桁まで")
         for d in self.days:
@@ -1020,7 +1153,7 @@ class Public:
             since=str(front["since"]),
             name=str(front["name"]),
             word=str(front["word"]),
-            coord=[float(c) for c in front["coord"]] if front.get("coord") else None,
+            coord=_public_coord(front.get("coord")),
             what=[str(x) for x in front.get("what") or []],
             next=[str(x) for x in front.get("next") or []],
             contact=front.get("contact"),
@@ -1068,7 +1201,7 @@ CONTEXT_MAX = 8000  # 読みに添える畑の物（fieldctx.py）の長さの�
 
 def clean_context(text: str) -> str:
     """サーバーが受ける畑の物: 細かい座標らしい物を落とし、長すぎれば切る。"""
-    return FINE_COORD_RE.sub("", text).strip()[:CONTEXT_MAX]
+    return FINE_COORD_RE.sub("", text[:CONTEXT_MAX]).strip()  # 形を通す前に切る（長い文で形が遅くならない）
 
 
 def coarse_coord(center: list[float]) -> list[float]:
@@ -1076,9 +1209,10 @@ def coarse_coord(center: list[float]) -> list[float]:
     return [round(float(center[0]), 2), round(float(center[1]), 2)]
 
 
-# 小数 3 桁以上の緯度と経度の対（例 34.123 134.456、34.1234, 134.5678、34.1234、134.5678）
+# 小数 3 桁以上の緯度と経度の対（例 34.123 134.456、34.1234, 134.5678、34.1234、134.5678）。
+# 間の空白は戻らない量の指定（\s*+、Python 3.11 から）。戻ると、長い空白で二乗に遅くなる
 FINE_COORD_RE = re.compile(
-    r"(?<![\d.])(?P<lat>[-+]?\d{1,2}\.\d{3,})\s*[,，、/]?\s*(?P<lon>[-+]?\d{1,3}\.\d{3,})(?![\d.])"
+    r"(?<![\d.])(?P<lat>[-+]?\d{1,2}\.\d{3,})\s*+[,，、/]?\s*+(?P<lon>[-+]?\d{1,3}\.\d{3,})(?![\d.])"
 )
 
 

@@ -56,7 +56,7 @@
 | 研究室（lab: 図書室、原本、bulk） | debpc の hdd2 | halo（研究室 §7） | ファイル。目録は DB |
 | 写真の集まりと索引（種の候補、本人の判定、座標、許諾） | 無い | halo | ファイル＋ PostgreSQL |
 | 回数の上限（1 日の USD、読みの回数） | deb2 の `limits.py`（メモリ） | 口座ごとに数える。数は DB | PostgreSQL |
-| `ANTHROPIC_API_KEY` | deb2 の `/etc/seed/env` | 読みが deb2 に残る間は deb2。halo に移すなら `/etc/seed/env` ごと | 平文の env（直す案は 11-08 の後） |
+| `ANTHROPIC_API_KEY` | deb2 の `/etc/credstore/seed.anthropic`（root 600。`ImportCredential=` がサービスにだけ渡す。2026-11-08 夜までは `/etc/seed/env`） | 読みが deb2 に残る間は deb2。halo に移すなら同じ形で | root 600 のファイルと systemd の credential |
 
 **PostgreSQL にする理由。** 研究室 §7 では「索引は SQLite 一つ、PostgreSQL は複数の人や機械が同時に書く段になってから」と書いた。作者の「多くの人からアクセス」で、その段に入る。口座ごとの回数、客の token の失効、Web 版の複数の人の同時の書き込みは SQLite の一ファイルでは詰まる。PocketBase は SQLite のままでよい（口座の数は招待の数で、書き込みは少ない）。
 
@@ -175,3 +175,4 @@ digitaldoor の未確認（同 §8 119 行、00_core.md、開発のシナリオ 
 - 2026-11-05 夜: 盤の暗号化は「必要な物だけ」（作者）→ Claude が「記録は暗号化しない」まで振り切り、作者「極端になるな。客観的に」→ §8 の 1 を置く物ごとの表に。§0。
 - 2026-11-05 夜: Wallet 用のサーバーは別の PC（作者。digitaldoor R-AC-13・R-AC-11 がそう決めている。Claude は読みながら halo に置く表を書いていた）。§8 の 6、§8 の 1 の表と「決まる形」、§5 の頭。
 - 2026-11-06: 「本人未読」「本人未確認」の印を外した（作者「本人未読を書くな」）。出典は url と日付だけ。
+- 2026-11-25: `ANTHROPIC_API_KEY` の行を、今の置き場（`/etc/credstore/seed.anthropic`、`ImportCredential=`）に揃えた（検査の指摘 検-028）。

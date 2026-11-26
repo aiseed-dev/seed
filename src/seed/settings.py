@@ -29,6 +29,10 @@ KEEP_LEVELS = ("text", "photos", "research")  # keep.LEVELS と同じ（keep.py 
 FILENAME = "seed.toml"
 ENV_FOLDER = "SEED_FOLDER"  # テストや別の畑用に、既定のフォルダーを変える
 ENV_SERVER = "SEED_SERVER_URL"
+# 話すの Claude Code に渡す、始めた時のサーバー。送る命令はこの外へ送らない（検-022）
+ENV_TALK_SERVER = "SEED_TALK_SERVER"
+# 同じく、始めた時の描く機械（seed grow --draw。--server の無い時に解ける値、無ければ空）
+ENV_TALK_DRAW = "SEED_TALK_DRAW"
 ENV_CREDENTIALS = "SEED_CREDENTIALS"  # 秘密の置き場を変える（テストや別の人）
 DEFAULT_CREDENTIALS = "~/.config/seed/credentials.toml"
 CREDENTIALS_FILENAME = "credentials.toml"
@@ -237,14 +241,21 @@ def write_secret(path: Path, text: str) -> None:
     path = Path(path)
     if not path.parent.exists():
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # 一時のファイルの名は書くたびに違い、O_EXCL で新しく作る（ほかの人が先に置いた物や symlink を辿らない。検-032）
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
     try:
-        os.fchmod(fd, 0o600)  # umask や既にあった tmp の許可に依らない
-        os.write(fd, text.encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            # umask に依らない。Windows の Python 3.11、3.12 には無い（検-044 の W-7）
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            os.write(fd, text.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def credentials_path(given: Path | str | None = None) -> Path:

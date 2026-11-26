@@ -164,7 +164,7 @@ def save(path: Path, tokens: list[dict]) -> None:
         if old is not None:
             try:  # root が書き直しても、持ち主と組（サーバーが読める組）を保つ
                 os.chown(tmp, old.st_uid, old.st_gid)
-            except OSError:
+            except (OSError, AttributeError):  # Windows の os には chown が無い（検-044 W-3）
                 pass
         os.replace(tmp, path)
     except BaseException:
@@ -318,13 +318,18 @@ def revoke(path: Path, name: str, today: dt.date | None = None, app: str = APP) 
 
 
 def revoke_all(path: Path, keep: str, today: dt.date | None = None, app: str = APP) -> int:
-    """生きている token を、呼び名 keep の物（押した本人）を残して全部取り消す。取り消した数を返す（0 もある）。"""
+    """生きている token を、押した token 一本（ハッシュ keep）だけを残して全部取り消す。取り消した数（0 もある）。
+
+    呼び名では残さない。漏れた管理者の token と本物は同じ呼び名なので、呼び名で残すと漏れた方も残る（検-019）。
+    keep が台帳のどれとも合わなければ（招待コードの一覧の物など）、全部を取り消す。
+    """
     today = today or dt.date.today()
     with _locked(path):
         tokens = load(path)
         n = 0
         for t in tokens:
-            if t.get("app", APP) == app and t["name"] != keep and state(t, today) == "live":
+            mine = hmac.compare_digest(str(t["sha256"]), keep)
+            if t.get("app", APP) == app and not mine and state(t, today) == "live":
                 t["revoked"] = today.isoformat()
                 n += 1
         if n:
@@ -410,6 +415,17 @@ class TokenBook:
                     )
                 self._stamp = stamp
             return self._tokens
+
+    def name_of(self, code: str) -> str | None:
+        """ハッシュの合う行の呼び名（期限切れ・取り消しの物も）。無ければ None。
+
+        断った行の呼び名に使う（その token の値を持っている事は確かなので。検-034）。通すかは find で見る。
+        """
+        h = code_hash(code)
+        for t in self.entries():
+            if t.get("app", APP) == APP and hmac.compare_digest(str(t["sha256"]), h):
+                return str(t["name"])
+        return None
 
     def find(self, code: str, today: dt.date | None = None) -> tuple[dict | None, str]:
         """（生きている一件、""）か、（None、理由）。理由は unknown | expired | revoked。"""

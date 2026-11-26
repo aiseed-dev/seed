@@ -7,7 +7,7 @@
 id = "deb2-anthropic-key"
 kind = "token"
 where = "deb2:/etc/credstore/seed.anthropic（root:root 600。systemd の ImportCredential= が seed.service にだけ渡す。dev も seed も直には読めない）"
-holder = "yniji"
+holder = "kakari"
 role = "seed のサーバーが Claude を呼ぶ（/api/read、/api/talk）。他には使わない（K-01）"
 # made = 2026-11-XX
 # expires = 2027-02-XX
@@ -19,7 +19,7 @@ leaked = "Console で失効 → Console の使用量で範囲を知る → 新�
 id = "deb2-plantnet-key"
 kind = "token"
 where = "deb2:/etc/credstore/seed.plantnet（root:root 600。ImportCredential= で seed.service にだけ渡す）"
-holder = "yniji"
+holder = "kakari"
 role = "seed のサーバーが Pl@ntNet に草の名を尋ねる（/api/identify）"
 # made = 2026-11-XX
 # expires = 2027-11-XX
@@ -31,7 +31,7 @@ leaked = "my.plantnet.org で失効 → 使用量で範囲を知る → 新し�
 id = "deb2-invites"
 kind = "other"
 where = "deb2:/etc/seed/invites.toml（root:seed 640。サービスだけが読める）。渡した先は Discord の一人ずつ"
-holder = "yniji"
+holder = "kakari"
 role = "seed の /api/* の門。招待コードは一人に一つ"
 # made = 2026-11-XX
 # expires = 2027-05-XX
@@ -43,7 +43,7 @@ leaked = "その行を消す → /var/lib/seed の公開と記録（audit.log）
 id = "deb2-log-key"
 kind = "key"
 where = "deb2:/etc/seed/log-key（root:root 600。systemd が seed.service にだけ渡す）"
-holder = "yniji"
+holder = "kakari"
 role = "seed のサーバーの記録（誰が何をしたか）の署名。他には使わない（K-01）"
 # made = 2026-11-XX
 # expires = 2027-11-XX

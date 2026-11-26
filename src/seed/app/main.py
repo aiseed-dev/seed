@@ -463,12 +463,18 @@ def make_main(folder: str | None = None) -> Callable[[ft.Page], object]:
 main = make_main()
 
 
-def run(web: bool = False, folder: str | None = None, port: int = 0, serve: bool = False) -> None:
-    """PC 版は窓で開く。web はこの PC のブラウザで開く（画面の確かめ用、一人用）。serve（Web 版）はやめた。"""
+def run(
+    web: bool = False, folder: str | None = None, port: int = 0, serve: bool = False, host: str = "127.0.0.1"
+) -> None:
+    """PC 版は窓で開く。web はこの PC のブラウザで開く（画面の確かめ用、一人用）。serve（Web 版）はやめた。
+
+    host を渡さないと、Flet の Web は全部の番地（0.0.0.0 と ::）で待つ。画面に門は無いので、既定は 127.0.0.1（検-037）。
+    窓の PC 版は Flet が中で繋ぐので、host は効かない。"""
     if serve:
         print(s("web_serve_gone", lang.default_language(None)))
         return
-    ft.run(make_main(folder), view=ft.AppView.WEB_BROWSER if web else ft.AppView.FLET_APP, port=port)
+    view = ft.AppView.WEB_BROWSER if web else ft.AppView.FLET_APP
+    ft.run(make_main(folder), view=view, port=port, host=host)
 
 
 if __name__ == "__main__":

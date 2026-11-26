@@ -116,6 +116,9 @@ def _open(path: Path) -> Image.Image:
         return Image.open(path)
     except UnidentifiedImageError as e:
         raise PhotoError("not_image", path, "not an image Pillow can read") from e
+    except Image.DecompressionBombError as e:
+        # 画素がとても多い（Pillow の上限 MAX_IMAGE_PIXELS の二倍を超える）。その一枚は読めない物と同じに扱う
+        raise PhotoError("not_image", path, "too many pixels") from e
     except OSError as e:
         raise PhotoError("not_image", path, str(e)) from e
 
@@ -388,9 +391,22 @@ def _same(a: Path, payload: bytes) -> bool:
     return a.stat().st_size == len(payload) and a.read_bytes() == payload
 
 
+def in_folder(folder: Folder, rel: str) -> Path:
+    """観察の写真の道を、フォルダーの道と繋ぐ。繋いだ道がフォルダーの外なら PhotoError。
+
+    .. と絶対の道を、字の上で解いて見る（symlink は辿らない。photos/ を別のディスクへの symlink にしている
+    本人のフォルダーを断らないため）。
+    """
+    root = os.path.abspath(folder.root)
+    path = os.path.abspath(os.path.join(root, str(rel)))
+    if os.path.commonpath([root, path]) != root or path == root:
+        raise PhotoError("not_image", str(rel), "outside the folder")
+    return Path(path)
+
+
 def far_in(folder: Folder, obs: Observation, limit_m: float = FAR_M) -> list[tuple[str, int]]:
     """観察の写真のうち、ほかから離れた物（far_photos を観察に対して）。"""
-    infos = [exif_info(folder.root / r) for r in obs.photos]
+    infos = [exif_info(in_folder(folder, r)) for r in obs.photos]
     return far_photos(list(obs.photos), infos, limit_m)
 
 
@@ -399,14 +415,14 @@ def observation_for(folder: Folder, rel_paths: list[str], language: str) -> Obse
 
     日と時刻は最初の写真（撮った順）の物。読みはまだ無い（model は None）。
     """
-    infos = [exif_info(folder.root / r) for r in rel_paths]
-    first = _when(folder.root / rel_paths[0], infos[0])
+    infos = [exif_info(in_folder(folder, r)) for r in rel_paths]
+    first = _when(in_folder(folder, rel_paths[0]), infos[0])
     obs = Observation(date=first.strftime("%Y-%m-%d"), time=first.strftime("%H:%M:%S"), language=language)
     path = folder.observation_path(obs)
     if path.exists():
         obs = Observation.read(path)
         obs.photos = list(dict.fromkeys(obs.photos + list(rel_paths)))
-        infos = [exif_info(folder.root / r) for r in obs.photos]
+        infos = [exif_info(in_folder(folder, r)) for r in obs.photos]
     else:
         obs.photos = list(rel_paths)
     obs.location = location(infos)
@@ -415,4 +431,4 @@ def observation_for(folder: Folder, rel_paths: list[str], language: str) -> Obse
 
 def shrunk(folder: Folder, obs: Observation) -> list[bytes]:
     """観察の写真を、サーバーへ送る形（縮小、EXIF 無し）に。"""
-    return [shrink(folder.root / r) for r in obs.photos]
+    return [shrink(in_folder(folder, r)) for r in obs.photos]

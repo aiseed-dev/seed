@@ -86,6 +86,17 @@ class AdminError(Exception):
     """サーバーに繋がらない、断られた。文に token は入れない。"""
 
 
+class Changed(AdminError):
+    """載せる記録が、読んだ後に変わった（409）。一覧を取り直して読み直す。"""
+
+
+SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+CHANGED = "読んだ後に中身が変わりました。もう一度読んでください。"
+OLD_SERVER_NO_SHA = (
+    "サーバーが古いので、ここからは載せません（読んだ版の印が来ない）。サーバーを新しくしてください。"
+)
+
+
 # ---- 繋ぐ先 ----
 
 
@@ -236,6 +247,9 @@ class Client:
                 d = out.get("detail")
                 detail = "、".join(str(x) for x in d) if isinstance(d, list) else str(out.get("error", ""))
             raise AdminError(f"サーバーに断られた（{status}）" + (f": {detail}" if detail else ""))
+        if not 200 <= status < 300:
+            # 転送（3xx）などは辿らず、できた事にもしない（中身が空でも）
+            raise AdminError(f"サーバーの答えが読めない（{status}）")
         if not isinstance(out, dict):
             raise AdminError(f"サーバーの答えが読めない（{status}）")
         return out
@@ -296,12 +310,20 @@ class Client:
             raise
         except Exception as e:  # noqa: BLE001
             raise AdminError(f"サーバーに繋がらない ({type(e).__name__})") from None
-        if status >= 400 or not raw.startswith(b"\xff\xd8\xff"):
+        if not 200 <= status < 300 or not raw.startswith(b"\xff\xd8\xff"):
             raise AdminError(f"写真を読めない（{status}）: {name}")
         return raw
 
-    def approve(self, rid: str) -> None:
-        self.call("POST", f"/api/admin/pending/{urllib.parse.quote(rid, safe='')}/approve")
+    def approve(self, rid: str, sha256: str) -> None:
+        """載せる。sha256 は画面に出した一件の印（読んだ版）。サーバーの今の預かりと違えば 409（Changed）。"""
+        try:
+            self.call(
+                "POST", f"/api/admin/pending/{urllib.parse.quote(rid, safe='')}/approve", {"sha256": sha256}
+            )
+        except AdminError as e:
+            if "（409）" in str(e):
+                raise Changed(CHANGED) from None
+            raise
 
     def return_pending(self, rid: str, reason: str) -> None:
         self.call("POST", f"/api/admin/pending/{urllib.parse.quote(rid, safe='')}/return", {"reason": reason})
@@ -482,6 +504,23 @@ def token_rows(tokens: list[dict], today: dt.date | None = None) -> list[dict]:
     return rows
 
 
+def same_site(url: str, base: str) -> bool:
+    """サーバーから来た URL を開いてよいか。https で、繋いでいる先と同じ host（と口）の時だけ。"""
+    try:
+        u, b = urllib.parse.urlsplit(url or ""), urllib.parse.urlsplit(base or "")
+        up, bp = u.port or 443, b.port or 443
+    except ValueError:
+        return False
+    return (
+        u.scheme == "https"
+        and b.scheme == "https"
+        and not (u.username or u.password)
+        and bool(u.hostname)
+        and u.hostname == b.hostname
+        and up == bp
+    )
+
+
 def record_rows(records: list[dict]) -> list[dict]:
     """公開された記録（名前、場所、公開した人、日、寄せられた一言の数、頁）。"""
     out = []
@@ -514,6 +553,10 @@ def pending_rows(pending: list[dict]) -> list[dict]:
                 "meta": f"送った人 {r.get('name') or '分からない人'}　届いた時 {when or '?'}　写真 {len(photos)} 枚",
                 "markdown": str(r.get("markdown", "") or ""),
                 "photos": [str(n) for n in photos],
+                # 読んだ版の印。載せる時にそのまま返す。無い・形が違う（古いサーバー）時は空
+                "sha256": r["sha256"]
+                if isinstance(r.get("sha256"), str) and SHA256_HEX.match(r["sha256"])
+                else "",
             }
         )
     return out
@@ -675,8 +718,11 @@ def remove_connection(d: Path, client: Client, rid: str, name: str, env=None) ->
     )
 
 
-def approve_record(d: Path, client: Client, rid: str, env=None) -> str | None:
-    client.approve(rid)
+def approve_record(d: Path, client: Client, rid: str, sha256: str, env=None) -> str | None:
+    """載せる。sha256 は画面に出した一件の印をそのまま渡す（後から取り直した値を使わない）。"""
+    if not SHA256_HEX.match(sha256 or ""):
+        raise Refused(OLD_SERVER_NO_SHA)
+    client.approve(rid, sha256)
     return note_audit(d, "seed.approve", f"{client.conn.host}: 記録 {rid} を載せた", env)
 
 

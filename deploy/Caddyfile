@@ -27,6 +27,10 @@ seed.aiseed.dev {
 	}
 	# 静的な頁にも FastAPI と同じ CSP（main.py の CSP。script は無いが、置いておく）
 	header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	# 中身の種類を、ブラウザーが推し量って替えない様に（uvicorn の答えには main.py が同じ行を付ける。検-033、11-25）
+	header X-Content-Type-Options "nosniff"
+	# この名は https だけで開く、とブラウザーに一年覚えさせる（パスキーの頁を置く前に。ほかの名には掛けない）
+	header Strict-Transport-Security "max-age=31536000"
 	# 公開ファイルそのまま（/api/publish が返す url は https://seed.aiseed.dev/public/<id>.md）
 	header /public/*.md Content-Type "text/markdown; charset=utf-8"
 	handle /p/* {

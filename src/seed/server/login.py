@@ -118,6 +118,8 @@ def mount(app: FastAPI, settings: Settings) -> None:
         who, why = settings.who(code)
         entry = None
         actor = "?"
+        if who is None and why in ("expired", "revoked"):
+            actor = settings._tokens.name_of(code) or "?"  # 台帳の行に合った物は、その行の呼び名で書く
         if who is not None:
             entry, _ = settings._tokens.find(code) if who.via == "token" else (None, "")
             if entry is None or gate.ENROLL not in entry.get("scope", ()):

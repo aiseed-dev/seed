@@ -704,7 +704,7 @@ def test_local_talk_command(seedfolder, monkeypatch):
     assert not any("token" in a or "prune" in a or "invite" in a for a in allowed)
     assert "Bash(mkdir *)" in allowed and "Bash(mv *)" in allowed
     assert not any(a.startswith("Bash(rm") for a in allowed)
-    system = cmd[cmd.index("--system-prompt") + 1]
+    system = cmd.system  # 手引きは --system-prompt-file の一時のファイルで渡す（検-044 の W-1）
     assert "![一言](photos/…)" in system and "seed mark --folder" in system and "直した行を先に" in system
     assert seen["env"]["SEED_FOLDER"] == str(seedfolder) and seen["cwd"] == folder.root
 

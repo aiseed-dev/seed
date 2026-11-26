@@ -368,8 +368,8 @@ def test_read_per_token_limit(settings, calls):
 
 
 def test_read_budget_limit(settings, calls):
-    # 一回 ≈ 5000×4 + 1500×20 + 8000×0.2 = $0.0516 / 1M 倍
-    c = client_for(replace(settings, daily_usd=0.06))
+    # 一回 ≈ 5000×4 + 1500×20 + 8000×0.2 = $0.0516 / 1M 倍。呼ぶ前に見込み $0.32 を取り置く（検-043）
+    c = client_for(replace(settings, daily_usd=0.40))
     codes = [post_read(c).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
 

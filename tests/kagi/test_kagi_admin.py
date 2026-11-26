@@ -528,6 +528,7 @@ def test_pending_rows_and_old_server(tmp_path):
             "meta": "送った人 niji　届いた時 2026-11-08 09:30　写真 1 枚",
             "markdown": "---\nid: r2\n---\n",
             "photos": ["a.jpg"],
+            "sha256": "",  # この偽のサーバーは読んだ版の印を返さない（古いサーバーの形）
         }
     ]
     # 預かりの口の無い古いサーバーなら None（画面に出さない）。他の断りはそのまま
@@ -542,7 +543,7 @@ def test_approve_and_return_logged_without_reason(tmp_path):
     d, env = _dir(tmp_path)
     fake = Fake()
     c = _client(d, fake)
-    assert admin.approve_record(d, c, "r2", env=env) is None
+    assert admin.approve_record(d, c, "r2", "0" * 64, env=env) is None
     assert fake.calls[-1][:2] == ("POST", "/api/admin/pending/r2/approve")
     assert admin.return_record(d, c, "r2", "  人の名前が\n入っています ", env=env) is None
     assert fake.calls[-1][3] == {"reason": "人の名前が 入っています"}

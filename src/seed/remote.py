@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import atexit
 import io
+import os
 import re
 import signal
 import subprocess
@@ -134,22 +135,32 @@ class Remote:
             pass
 
     def stop(self) -> None:
-        """SIGINT で止める（SIGTERM では止まらない）。3 秒で止まらなければ kill。二度呼んでもよい。"""
+        """SIGINT で止める（SIGTERM では止まらない）。3 秒で止まらなければ kill。二度呼んでもよい。
+
+        Windows の send_signal は SIGINT を受けない（ValueError。検-044 の W-6）ので terminate。送れなかった時も
+        kill して子を残さず、誤りは上げない（呼んだ側、準備の画面の busy が戻るように）。"""
         if self.proc.poll() is None:
             try:
-                self.proc.send_signal(signal.SIGINT)
+                if os.name == "nt":
+                    self.proc.terminate()
+                else:
+                    self.proc.send_signal(signal.SIGINT)
                 self.proc.wait(timeout=STOP_WAIT_S)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            except OSError:
-                pass
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                self._kill()
         for f in (self.proc.stdin, self.proc.stdout):
             try:
                 if f:
                     f.close()
             except (OSError, ValueError):
                 pass
+
+    def _kill(self) -> None:
+        try:
+            self.proc.kill()
+            self.proc.wait(timeout=STOP_WAIT_S)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
 
 
 def qr_png(url: str) -> bytes | None:

@@ -397,7 +397,8 @@ def test_cli_machine_and_key(tmp_path, capsys, monkeypatch):
     assert capsys.readouterr().out.endswith(machine.SCRIPT)
 
     assert cli.main(["machine", "install", "--dir", str(d), "--host", "box"]) == 0
-    assert {p.name for p in (d / "install" / "box").iterdir()} == {"preseed.cfg", "firstboot.sh", "手順.md"}
+    assert {p.name for p in (d / "install" / "box").iterdir()} == {"preseed", "firstboot.sh", "手順.md"}
+    assert [p.name for p in (d / "install" / "box" / "preseed").iterdir()] == ["preseed.cfg"]  # 検-027
     assert cli.main(["scan", str(d / "install")]) == 0  # 作った物に秘密らしい文字列が無い
     capsys.readouterr()
 

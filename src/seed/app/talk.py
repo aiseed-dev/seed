@@ -116,7 +116,7 @@ def turns(folder: Folder) -> list[Turn]:
     for path in folder.list_observations():
         try:
             out.append(turn_of(path.stem, Observation.read(path)))
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, OSError, yaml.YAMLError):
             continue
     return out
 
@@ -131,7 +131,7 @@ def readings(folder: Folder) -> dict[str, list[Line]]:
     for path in folder.list_observations():
         try:
             out[path.stem] = list(Observation.read(path).reading)
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, OSError, yaml.YAMLError):
             continue
     return out
 
@@ -1224,7 +1224,7 @@ def open_question(app: App, name: str) -> str | None:
     """その観察の読みに Claude の問い（「問い: …」の行）が在り、まだ答えていなければ、その問い。"""
     try:
         obs = Observation.read(app.folder.observations / f"{name}.md")
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, yaml.YAMLError):
         return None
     q = H.question(obs)
     return q if q and not H.answered(obs, q) else None
@@ -1439,7 +1439,7 @@ def keep_answer(app: App, name: str, text: str) -> bool:
     path = app.folder.observations / f"{name}.md"
     try:
         obs = Observation.read(path)
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, yaml.YAMLError):
         return False
     q = H.question(obs)
     if not q or H.answered(obs, q):
@@ -1654,6 +1654,13 @@ def example_chips(app: App, keys: list[str], one_line: bool = False) -> ft.Contr
 
 
 IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+# 外す絵の書き方（検-030）。題付き・<道>・空白入りの inline、参照の形と、その定義の行、HTML の <img>
+IMG_ANY_RE = re.compile(
+    r"""!\[([^\]]*)\]\(\s*(?:<([^>]*)>|([^)\s]*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
+)
+IMG_REF_RE = re.compile(r"!\[([^\]]*)\](?:\[[^\]]*\])?")
+REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S.*$", re.MULTILINE)
+HTML_IMG_RE = re.compile(r"<img\b[^>]*>?", re.IGNORECASE)
 MIN_STEM = 4  # これより短い名（1、2 など）は、文の中の数と取り違えるので写真の名として探さない
 
 
@@ -1663,7 +1670,7 @@ def photo_index(folder: Folder) -> dict[str, Observation]:
     for path in folder.list_observations():
         try:
             obs = Observation.read(path)
-        except (ValueError, TypeError, OSError):
+        except (ValueError, TypeError, OSError, yaml.YAMLError):
             continue
         for rel in obs.photos:
             out.setdefault(rel, obs)
@@ -1682,9 +1689,36 @@ def safe_rel(folder: Folder, ref: str, known: dict[str, Observation]) -> str | N
     return rel if rel in known else None
 
 
+def plain_images(text: str, folder: Folder, known: dict[str, Observation]) -> str:
+    """絵の書き方を、フォルダーの中の写真は `![一言](道)` の一行の形に揃え、ほかは一言だけにする（検-030）。
+
+    題付き、<道>、空白入り、行を跨ぐ一言の inline と、参照の形（`![a][r]`、`![a][]`、`![a]`）、参照の定義の行、
+    HTML の <img> を外す。外の URL を Markdown に渡さない（絵を取りに行く時に外へ出ないように）。"""
+
+    def inline(m: re.Match) -> str:
+        alt = " ".join(m.group(1).split())
+        ref = m.group(2) if m.group(2) is not None else m.group(3)
+        return f"![{alt}]({ref})" if safe_rel(folder, ref.strip(), known) else alt
+
+    # 外した後に、残りの字が新しい絵の形を作る事が在る（入れ子 `![![a](x)](http://…)` など）。残すのは、
+    # その都度 safe_rel で道を確かめた写真だけ。変わらなくなるまで繰り返す（変える時は毎回字が減るので止まる）
+    while True:
+        before = text
+        text = IMG_ANY_RE.sub(inline, text)
+        text = REF_DEF_RE.sub("", text)
+        text = HTML_IMG_RE.sub("", text)
+        keep = {m.start() for m in IMG_RE.finditer(text) if safe_rel(folder, m.group(2), known)}
+        text = IMG_REF_RE.sub(
+            lambda m, keep=keep: m.group(0) if m.start() in keep else " ".join(m.group(1).split()), text
+        )
+        if text == before:
+            return text
+
+
 def reply_parts(text: str, folder: Folder, known: dict[str, Observation]) -> list[tuple[str, object]]:
     """返事を、文の塊と写真の並びに分ける。写真は `![一言](photos/…)` と、写真の名（ファイルの名の幹）。
     写真の並びは (道, 一言) の並び。一言は写真の下に添える（名で指した写真は空）。"""
+    text = plain_images(text, folder, known)
     stems = {Path(r).stem: r for r in known if len(Path(r).stem) >= MIN_STEM}
     parts: list[tuple[str, object]] = []
     buf: list[str] = []

@@ -18,6 +18,8 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime as dt
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -50,6 +52,13 @@ class PublishError(Exception):
         self.reasons = reasons
 
 
+class Changed(PublishError):
+    """載せる時に、読んだ版の sha256 と今の預かりが違う（読んだ後に送り直された。検-040）。"""
+
+    def __init__(self) -> None:
+        super().__init__(409, ["読んだ後に預かりが変わりました。もう一度読んでください"])
+
+
 def check_token(token: str | None) -> str:
     if not token or not TOKEN_MIN <= len(token) <= TOKEN_MAX:
         raise PublishError(400, [f"token は {TOKEN_MIN}〜{TOKEN_MAX} 字"])
@@ -71,7 +80,8 @@ def load_owners(path: Path) -> dict[str, str]:
 
 def save_owners(path: Path, owners: dict[str, str]) -> None:
     tmp = Path(path).with_suffix(".tmp")
-    tmp.write_text(json.dumps(owners, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+    text = json.dumps(owners, ensure_ascii=False, indent=1, sort_keys=True)
+    tmp.write_text(text, encoding="utf-8", newline="\n")  # Windows でも \n のまま（検-044 W-4）
     os.replace(tmp, path)
 
 
@@ -249,7 +259,7 @@ def publish(settings: Settings, token: str, markdown: str, photos: object = None
         for n, data in cleaned.items():
             _write_atomic(folder / n, data)
         tmp = path.with_suffix(".md.tmp")
-        tmp.write_text(pub.render(), encoding="utf-8")
+        tmp.write_text(pub.render(), encoding="utf-8", newline="\n")  # Windows でも \n のまま
         os.replace(tmp, path)
         if folder.is_dir():  # もう指されていない写真を消す
             for old in folder.iterdir():
@@ -263,26 +273,58 @@ def publish(settings: Settings, token: str, markdown: str, photos: object = None
     return pub
 
 
-def approve(settings: Settings, record_id: str) -> None:
-    """預かった版を public/ に移す（前の版を置き換える）。写真は public の物に重ね、指されない物は消す。"""
-    src = pending_path(settings, record_id)
+def held_sha256(markdown: bytes, photos: dict[str, bytes]) -> str:
+    """預かりの一件の全体の印（16 進）。md のバイトと、写真を名の順に（名と中身）。
+
+    どれも長さを前に付けて入れる（境目をずらした別の組が同じ値にならないように）。
+    """
+    h = hashlib.sha256()
+
+    def put(b: bytes) -> None:
+        h.update(len(b).to_bytes(8, "big"))
+        h.update(b)
+
+    put(markdown)
+    for name in sorted(photos):
+        put(name.encode("utf-8"))
+        put(photos[name])
+    return h.hexdigest()
+
+
+def _read_held(settings: Settings, record_id: str) -> tuple[bytes, dict[str, bytes]]:
+    """預かりの md と写真のバイト（一度だけ読む）。md が無ければ FileNotFoundError。"""
+    text = pending_path(settings, record_id).read_bytes()
+    shots = pending_photos_dir(settings, record_id)
+    photos = {p.name: p.read_bytes() for p in shots.iterdir() if p.is_file()} if shots.is_dir() else {}
+    return text, photos
+
+
+def approve(settings: Settings, record_id: str, sha256: str) -> None:
+    """預かった版を public/ に移す（前の版を置き換える）。写真は public の物に重ね、指されない物は消す。
+
+    sha256 は見回る人が読んだ版の印（pending の一覧の値）。今の預かりと違えば Changed（409）で、何も動かさない。
+    比べるのと載せるのは同じ読み: 一度読んだバイトで比べ、そのバイトを書く（公開の書き込みと同じ鍵の中）。
+    """
+    pending_path(settings, record_id)  # id の形
     with write_lock:
-        if not src.is_file():
-            raise PublishError(404, ["その id の預かりは無い"])
-        text = src.read_text(encoding="utf-8")
         try:
-            names = set(R.Public.parse(text).photo_names())
+            raw, held = _read_held(settings, record_id)
+        except FileNotFoundError:
+            raise PublishError(404, ["その id の預かりは無い"]) from None
+        if not hmac.compare_digest(held_sha256(raw, held), sha256.lower()):
+            raise Changed()
+        try:
+            names = set(R.Public.parse(raw.decode("utf-8")).photo_names())
         except (ValueError, TypeError, KeyError, yaml.YAMLError):
             raise PublishError(400, ["預かりの版を読めない"]) from None
         settings.public_dir.mkdir(parents=True, exist_ok=True)
         folder = photos_dir(settings, record_id)
-        incoming = pending_photos_dir(settings, record_id)
-        if incoming.is_dir():
+        if held:
             folder.mkdir(parents=True, exist_ok=True)
-            for f in incoming.iterdir():
-                if f.is_file() and f.name in names:
-                    _write_atomic(folder / f.name, f.read_bytes())
-        _write_atomic(public_path(settings, record_id), text.encode("utf-8"))
+            for name, data in held.items():
+                if name in names:
+                    _write_atomic(folder / name, data)
+        _write_atomic(public_path(settings, record_id), raw)
         if folder.is_dir():
             for old in folder.iterdir():
                 if old.name not in names:
@@ -330,14 +372,18 @@ def pending(settings: Settings) -> list[dict]:
         rid = f.stem
         if not R.ID_RE.match(rid):
             continue
-        shots = pending_photos_dir(settings, rid)
+        try:
+            raw, held = _read_held(settings, rid)
+        except FileNotFoundError:  # 一覧を作る間に載せた・戻した
+            continue
         out.append(
             {
                 "id": rid,
                 "name": publisher_of(settings, rid),
                 "received": dt.datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="seconds"),
-                "markdown": f.read_text(encoding="utf-8"),
-                "photos": sorted(p.name for p in shots.iterdir() if p.is_file()) if shots.is_dir() else [],
+                "markdown": raw.decode("utf-8"),
+                "photos": sorted(held),
+                "sha256": held_sha256(raw, held),  # 載せる時に、この値をそのまま返す（読んだ版の印）
             }
         )
     return out

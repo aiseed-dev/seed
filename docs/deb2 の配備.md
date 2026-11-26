@@ -249,17 +249,13 @@ sudo systemctl reload caddy
 grep -n 'trusted_proxies\|header_up X-Forwarded-For' /etc/caddy/Caddyfile
 ```
 
-置いた後の確かめ（自分の番地が 10 分止まる。スマートフォンの回線など、ふだん使わない番地から）: 違う招待コードで `/api/whoami` を 10 回叩き、ログに出る番地を見る。
+置いた後の確かめ: 違う招待コードで `POST /api/lookup` を 2 回だけ叩き、1 分待って、管理の画面の「操作の記録」を開く。2 回なら、どの番地も止まらない（10 回叩くと、設定が欠けていた時に、叩いた側でなく Cloudflare の番地が 10 分止まり、そこを通る全員が断られる）。口は lookup を使う（`/api/whoami` の断りは、間違いには数えるが、記録に行を書かない）。同じ命令を 2 回打つ。
 
 ```bash
-for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -H 'x-seed-invite: chigau-code' https://seed.aiseed.dev/api/whoami; done
+curl -s -o /dev/null -X POST -H 'x-seed-invite: chigau-code' -H 'content-type: application/json' -d '{"lat": 35, "lon": 135}' https://seed.aiseed.dev/api/lookup
 ```
 
-```bash
-sudo journalctl -u seed --since -5min --no-pager | grep '止めた'
-```
-
-`止めた: <番地> が …` の番地が、叩いた側の番地なら合っている。Cloudflare の範囲の番地なら、1 か 2 が欠けている。
+1 分たつと、記録に `断った: unknown ほか 1 回（<番地> から 1 分に。一行にまとめた）` の行が出る。この番地が、叩いた側の番地なら合っている（IPv6 の回線からは `2001:db8:1:2::/64` の様に、/64 の形で出る）。Cloudflare の範囲の番地なら、1 か 2 が欠けている。
 
 経緯: 11-05 夜に `header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}` の行を外した（直に LAN から叩くと空の IP になるため）。11-08 の点検で「全体の設定に `trusted_proxies` を書く」とした。11-24 の検査（検-005）で、それだけでは uvicorn が Cloudflare の IP を取ると分かり、`{client_ip}` の `header_up` を入れた（`trusted_proxies` が無い時の `{client_ip}` は繋いできた相手の IP なので、直に叩いても空にならない）。deb2 の実機では、まだ上の確かめを通していない。
 

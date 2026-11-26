@@ -694,13 +694,14 @@ def test_publish_is_held_until_the_admin_approves(tmp_path, ledger, keyfile):
         assert c.post(f"/api/admin/pending/{RID}/approve", headers=hdr(code)).status_code == 403
         assert c.post(f"/api/admin/pending/{RID}/return", json={}, headers=hdr(code)).status_code == 403
 
-    r = c.post(f"/api/admin/pending/{RID}/approve", headers=hdr(admin))
+    sha = {"sha256": rows[0]["sha256"]}  # 読んだ版の印を返して載せる（検-040）
+    r = c.post(f"/api/admin/pending/{RID}/approve", json=sha, headers=hdr(admin))
     assert r.status_code == 200 and r.json()["state"] == "public"
     assert (tmp_path / "public" / f"{RID}.md").is_file() and not (tmp_path / "pending" / f"{RID}.md").exists()
     assert c.get("/index.json").json()["total"]["records"] == 1
     assert c.get(f"/p/{RID}").status_code == 200
     assert _state(c).json()["state"] == "public"
-    assert c.post(f"/api/admin/pending/{RID}/approve", headers=hdr(admin)).status_code == 404
+    assert c.post(f"/api/admin/pending/{RID}/approve", json=sha, headers=hdr(admin)).status_code == 404
 
     # 載った物を書き直すと、新しい版は預かり。前の版は載せるまでそのまま
     assert (
@@ -795,19 +796,20 @@ def test_held_photos_move_on_approve(tmp_path, ledger):
     got = c.get(f"/api/admin/pending/{RID}/photos/{a}", headers=hdr(admin))
     assert got.status_code == 200 and got.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/admin/pending/{RID}/photos/{a}", headers=hdr(INVITE)).status_code == 403
-    assert c.post(f"/api/admin/pending/{RID}/approve", headers=hdr(admin)).status_code == 200
+    sha = {"sha256": c.get("/api/admin/pending", headers=hdr(admin)).json()["pending"][0]["sha256"]}
+    assert c.post(f"/api/admin/pending/{RID}/approve", json=sha, headers=hdr(admin)).status_code == 200
     assert (tmp_path / "public" / "photos" / RID / a).is_file() and not held.exists()
     assert (st.site_dir / "photos" / RID / a).is_file()
 
     # 文だけ書き直す（前の写真を使う）と、写真無しで預かれる。載せても写真は残る
     P.publish(st, TOKEN, md(a, b), {b: jpeg(b)})
     assert sorted(p.name for p in held.iterdir()) == [b]
-    P.approve(st, RID)
+    P.approve(st, RID, P.pending(st)[0]["sha256"])
     assert sorted(p.name for p in (tmp_path / "public" / "photos" / RID).iterdir()) == [a, b]
     # 指されなくなった写真は載せた時に消える
     P.publish(st, TOKEN, md(b))
     assert (tmp_path / "public" / "photos" / RID / a).is_file()  # 載せるまでは前のまま
-    P.approve(st, RID)
+    P.approve(st, RID, P.pending(st)[0]["sha256"])
     assert sorted(p.name for p in (tmp_path / "public" / "photos" / RID).iterdir()) == [b]
 
 
@@ -815,7 +817,7 @@ def test_admin_withdraw_also_drops_the_held_version(tmp_path, ledger):
     c = TestClient(create_app(make(tmp_path, ledger, publish_review=True)))
     st = settings_of(c)
     P.publish(st, TOKEN, PUBLIC)
-    P.approve(st, RID)
+    P.approve(st, RID, P.pending(st)[0]["sha256"])
     P.publish(st, TOKEN, _public_word("書き直し"))
     P.withdraw_as_admin(st, RID)
     assert not (tmp_path / "pending" / f"{RID}.md").exists()
