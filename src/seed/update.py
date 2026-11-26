@@ -55,6 +55,7 @@ def _run(cmd, root: Path, timeout: int = GIT_TIMEOUT_S) -> subprocess.CompletedP
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",  # git の出力は utf-8（検-044）
         errors="replace",
         timeout=timeout,
         check=False,

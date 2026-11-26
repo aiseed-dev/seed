@@ -789,13 +789,13 @@ def make_main(d: Path, web_key: str | None = None):
 
         async def save_conn(e) -> None:
             try:
-                admin.save_conn(d, g_url.value or "", g_token.value or "")
+                msg = admin.place_conn(d, g_url.value or "", g_token.value or "")
             except inventory.Refused as ex:
                 toast(str(ex))
                 return
             g_token.value = ""  # 欄に残さない
             g["replacing"] = False
-            toast("保存した（持ち主だけが読める形）")
+            toast("保存した（持ち主だけが読める形）" + (f"。{msg}" if msg else ""))
             await gate_reload()
 
         async def replace_conn(e) -> None:
@@ -803,9 +803,9 @@ def make_main(d: Path, web_key: str | None = None):
             render()
 
         async def forget() -> None:
-            admin.forget_conn(d)
+            msg = admin.forget_conn_noted(d)
             g["data"] = None
-            return "繋ぐ先を外した"
+            return "繋ぐ先を外した" + (f"。{msg}" if msg else "")
 
         def to_inventory(prefill: dict):
             async def h(e) -> None:

@@ -14,6 +14,7 @@ from typing import Self
 
 import httpx
 
+from .prompts import clean_text
 from .records import Line, Observation, render_lines
 
 TIMEOUT = httpx.Timeout(180.0, connect=10.0)  # 読みは Claude を待つので長め
@@ -21,6 +22,28 @@ HEALTH_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 VIDEO_TIMEOUT = httpx.Timeout(300.0, connect=10.0)  # 動画は大きい。一つの塊を書く・答えを待つ間
 VIDEO_CHUNK = 1024 * 1024
 _HOME: dict[str, bool] = {}  # サーバーの URL → 家のサーバーか（/health の home。設計書 §5.13）。一度だけ聞く
+
+
+class TooLarge(Exception):
+    """外の答えが、読む長さの上限を超えた（検-051）。"""
+
+
+_DROP_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
+
+
+def read_capped(http: httpx.Client, method: str, url: str, limit: int, **kw) -> httpx.Response:
+    """http.request と同じだが、本文を limit バイトまでしか読まない。超えれば TooLarge（途中で読むのを止める）。
+
+    返す Response は、読んだ本文（解いた後の物）を持つ。status_code、headers、text、json() はそのまま使える。
+    """
+    with http.stream(method, url, **kw) as r:
+        buf = bytearray()
+        for chunk in r.iter_bytes():
+            buf += chunk
+            if len(buf) > limit:
+                raise TooLarge(f"over {limit} bytes")
+        headers = [(k, v) for k, v in r.headers.items() if k.lower() not in _DROP_HEADERS]
+        return httpx.Response(r.status_code, headers=headers, content=bytes(buf), request=r.request)
 
 
 class ClientError(Exception):
@@ -43,14 +66,18 @@ class Reading:
 
 
 def _lines(items, with_confidence: bool) -> list[Line]:
-    """応答の行を Line に。形の合わない行は落とす（一行の誤りで読み全体を捨てない）。"""
+    """応答の行を Line に。形の合わない行は落とす（一行の誤りで読み全体を捨てない）。
+
+    文は clean_text を通す（改行と判定の矢印で、本人の判定や本人の言葉の行を作らせない。検-047）。
+    key の形は Line が見る。
+    """
     out = []
     for it in items or []:
         try:
             conf = it.get("confidence") if with_confidence else None
-            out.append(
-                Line(str(it["key"]), str(it["text"]).strip(), float(conf) if conf is not None else None)
-            )
+            text = clean_text(str(it["text"]))
+            if text:
+                out.append(Line(str(it["key"]), text, float(conf) if conf is not None else None))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     return out
@@ -212,8 +239,11 @@ class Client:
         """座標から土地の資料の行（出典付きの data 行）を引く（AI は使わない）。
 
         招待コードと座標が URL（途中の記録）に残らないよう POST。古いサーバー（404、405）なら一度だけ GET で。
+        座標は小数 3 桁に丸めて送る。
         """
         headers = {"x-seed-invite": self.invite} if self.invite else {}
+        # サーバーは 3 桁に丸めてから外に出す。要らない細かさを、サーバーを動かす人にも渡さない（検-051）
+        lat, lon = round(float(lat), 3), round(float(lon), 3)
         body = {"lat": lat, "lon": lon, "language": self.language}
         try:
             r = self._call("POST", "/api/lookup", json=body, headers=headers)
@@ -225,11 +255,7 @@ class Client:
                 params["invite"] = self.invite
             r = self._call("GET", "/api/lookup", params=params)
         data = self._json(r)
-        return [
-            Line(str(x["key"]), str(x["text"]))
-            for x in data.get("data") or []
-            if x.get("key") and x.get("text")
-        ]
+        return _lines(data.get("data"), False)
 
     def identify(self, photos: list[bytes]):
         """写真（縮小済みの JPEG、同じ株、5 枚まで）をサーバー経由で Pl@ntNet に。identify.Identification を返す。"""

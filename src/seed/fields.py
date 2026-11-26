@@ -14,7 +14,6 @@ fields/<名>/ で、今の畑は seed.toml の field。--field は、プロジ�
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tomllib
@@ -25,6 +24,10 @@ from . import settings as settings_mod
 
 ENV_FIELDS = "SEED_FIELDS"
 DEFAULT_FIELDS = "~/.config/seed/fields.toml"
+
+
+class FieldsUnreadable(OSError):
+    """一覧のファイルが在るのに読めない。書けば前の名が全部消えるので、書かずに止める（検-054）。"""
 
 
 class UnknownField(KeyError):
@@ -92,8 +95,8 @@ class Fields:
 
 
 def _toml_str(v: str) -> str:
-    # JSON の文字の書き方は TOML の basic string として読める（settings と同じ）
-    return json.dumps(str(v), ensure_ascii=False)
+    # settings と同じ書き方（制御の字を逃がす所も同じにするため、settings の物を使う）
+    return settings_mod._toml_str(v)
 
 
 def fields_path(path: Path | str | None = None) -> Path:
@@ -113,8 +116,20 @@ def load_fields(path: Path | str | None = None) -> Fields:
 
 
 def save_fields(fl: Fields, path: Path | str | None = None) -> Path:
-    """一覧を書く（秘密ではないので普通の許可）。"""
+    """一覧を書く（秘密ではないので普通の許可）。
+
+    在る一覧が読めない時は書かずに FieldsUnreadable（読めない一覧は load_fields が空として返すので、そのまま書くと
+    足した一つだけが残り、前の名が全部消える。検-054）。一覧が無い時（初めて）は今まで通り書く。
+    """
     p = fields_path(path)
+    try:
+        Fields.parse(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise FieldsUnreadable(
+            f"{p} を読めない（{type(e).__name__}）ので、畑の一覧を書きません。ファイルを直してから、もう一度してください"
+        ) from e
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(fl.render(), encoding="utf-8")

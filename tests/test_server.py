@@ -417,12 +417,15 @@ def test_lookup_lines_cache_and_failures(monkeypatch):
     monkeypatch.setattr(L, "_load", fake_sources)
     seen.clear()
     lines = L.data_lines(34.05123, 134.25341)
-    assert [x.key for x in lines] == ["elevation", "soil"]  # 日本では世界の粗い地図と Wikipedia は使わない
+    # 日本では世界の粗い地図と Wikipedia は使わない。答えなかった元（hazard_jp）は、届かなかった、の一行（検-051）
+    assert [x.key for x in lines] == ["elevation", "hazard", "soil"]
+    assert "Not reached" in lines[1].text
     assert lines[0].text.startswith("Elevation 12 m (DEM: 5a)（出典: 国土地理院 標高API、確認日 ")
     assert "http" not in lines[0].text and lines[0].confidence is None
     assert Line.parse(lines[0].render()) == lines[0]
-    L.data_lines(34.0514, 134.2532)  # 3 桁で同じ鍵
-    assert len(seen) == 1  # 二回目はキャッシュから
+    again = L.data_lines(34.0514, 134.2532)  # 3 桁で同じ鍵
+    # 二回目は、届いた元の行は覚えた物から。届かなかった hazard_jp だけを引き直すので、元を一度読む
+    assert len(seen) == 2 and again[0] == lines[0]
     # 日本の外
     world = L.data_lines(48.85, 2.35)
     assert [x.key for x in world] == ["elevation"] and "Open-Meteo" in world[0].text

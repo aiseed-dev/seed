@@ -54,6 +54,7 @@ class Remote:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",  # claude の出力は utf-8。Windows の既定（cp932 など）で読まない（検-044）
             bufsize=1,
             errors="replace",
         )

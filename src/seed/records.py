@@ -11,14 +11,18 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import math
 import os
 import re
+import secrets
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
+log = logging.getLogger(__name__)
 # ---------------------------------------------------------------- 行
 
 # docs/記録の形.md §2 の正規表現そのまま
@@ -142,6 +146,16 @@ PLAN_KEYS = (
 )
 PLAN_RECORD_KEYS = ("decided", "did")
 H_PLAN = "Plan"
+# 本人の言葉の key（観察と栽培計画の ## Record）。この key の行は、終わりの [数] と → farmer: を文として読む
+PERSON_KEYS = frozenset(RECORD_KEYS + PLAN_RECORD_KEYS)
+
+# str.splitlines が行を切る字の全部（\r\n は二字とも替わる）。一行に書く値は、これを空白に替える
+_BREAKS = str.maketrans(dict.fromkeys("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029", " "))
+
+
+def fold(text: str) -> str:
+    """一行に書く字から、行を切る字を空白に替える（空白の並びは縮めない。読み戻した文が同じになるため）。"""
+    return text.translate(_BREAKS)
 
 
 @dataclass
@@ -155,6 +169,17 @@ class Line:
     reason: str | None = None
 
     def __post_init__(self) -> None:
+        # 文と理由の改行は空白に畳む（書いた後に読み戻すと、改行の後ろが別の行や見出しになる。検-047）。
+        # 断らないのは、外の答えから行を作る所が多く、答え一つで落ちる様になるため
+        if isinstance(self.text, str):
+            self.text = fold(self.text)
+        if isinstance(self.reason, str):
+            self.reason = fold(self.reason)
+        # 判定の無い行の文の中の「→ farmer:」は、書いて読み戻すと本人の判定になるので、prompts.clean_text と同じに替える。
+        # 判定の付いた行（Line.parse が判定を切り分けた行、道具で付けた行）と、本人の key の行（後ろを全部文として
+        # 読むので振りにならない）は変えない。prompts は records を import するので、同じ一行をここに書く
+        if self.verdict is None and self.key not in PERSON_KEYS and isinstance(self.text, str):
+            self.text = self.text.replace("→ farmer:", "→ farmer;")
         if not KEY_RE.match(self.key):
             raise ValueError(f"key は [a-z][a-z0-9_]*: {self.key!r}")
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
@@ -177,14 +202,22 @@ class Line:
 
     @classmethod
     def parse(cls, s: str) -> Line | None:
-        """一行を読む。行の形でなければ None。"""
+        """一行を読む。行の形でなければ None。
+
+        本人の言葉の key（PERSON_KEYS）の行は、「- key: 」の後ろを全部文として読む（本人の行に確からしさと判定は
+        付かない。文の終わりの [0.90] や → farmer: を、書いて読み戻した時に AI の行や判定に変えないため。検-052）。
+        ほかの行の終わりの [数] は、0〜1 の中の時だけ確からしさ。外の数（[5]）は文の一部。
+        """
         got = _split_line(s.rstrip("\n"))
         if not got:
             return None
         key, text, verdict, reason = got
+        if key in PERSON_KEYS:
+            h = _HEAD_RE.match(s.rstrip("\n"))
+            return cls(key, s.rstrip("\n")[h.end() :])
         conf = None
         cm = CONFIDENCE_RE.search(text)
-        if cm:
+        if cm and float(cm["c"]) <= 1.0:
             conf = float(cm["c"])
             text = text[: cm.start()]
         return cls(key, text, conf, verdict, reason)
@@ -385,13 +418,31 @@ def split_front(text: str) -> tuple[dict, str]:
     return _plain(front), m["body"]
 
 
+class _FrontDumper(yaml.SafeDumper):
+    """前書きを書く。同じ物が二度出ても錨と別名（&、*）で書かない（読む側の _FrontLoader が断るため）。"""
+
+    def ignore_aliases(self, data) -> bool:
+        return True
+
+
 def render_front(front: dict) -> str:
-    """前書き。上の段は一行に一つの鍵（流れる形にしない）、中の列だけ [a, b] の形。"""
-    text = yaml.safe_dump(front, allow_unicode=True, sort_keys=False, default_flow_style=None).rstrip("\n")
-    if text.startswith("{"):  # 鍵が全部単純な値だと一行に畳まれるので、段の形で書き直す
-        text = yaml.safe_dump(front, allow_unicode=True, sort_keys=False, default_flow_style=False).rstrip(
-            "\n"
-        )
+    """前書き。上の段は一行に一つの鍵（流れる形にしない）、中の列だけ [a, b] の形。
+
+    読む時と同じ上限（FRONT_MAX、FRONT_DEPTH）を越える物は、書かずに ValueError（読めなくなるファイルを作らない）。
+    """
+
+    def dump(flow: bool | None) -> str:
+        return yaml.dump(
+            front, Dumper=_FrontDumper, allow_unicode=True, sort_keys=False, default_flow_style=flow
+        ).rstrip("\n")
+
+    try:
+        text = dump(None)
+        if text.startswith("{"):  # 鍵が全部単純な値だと一行に畳まれるので、段の形で書き直す
+            text = dump(False)
+        load_front(text)  # 読む側と同じ確かめ（大きさ、深さ）
+    except (yaml.YAMLError, RecursionError) as e:
+        raise ValueError(f"前書きを書けない（{FRONT_MAX} bytes、入れ子 {FRONT_DEPTH} 段まで）") from e
     return "---\n" + text + "\n---\n"
 
 
@@ -409,6 +460,11 @@ def preface(body: str) -> str:
     """最初の見出しより前の文（前書きと最初の見出しの間に本人が書いた物）。前後の空行は除く。"""
     m = HEADING_RE.search(body)
     return (body[: m.start()] if m else body).strip("\n")
+
+
+def model_heading(name: str, model: object) -> str:
+    """'Reading (claude-opus-5-5)' の形の見出しの題。モデルの名は前書きや外から来るので、一行に畳む（検-047）。"""
+    return f"{name} ({fold(str(model or 'none'))})"
 
 
 def heading_arg(title: str) -> tuple[str, str | None]:
@@ -446,7 +502,19 @@ H_CHECKS = "Checks"
 CHECK_KEY_RE = re.compile(r"^h\d+\Z")
 CHECK_RESULTS = ("agrees", "disagrees", "cannot tell")
 TIME_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\Z")
+CONTROL_RE = re.compile("[\x00-\x1f\x7f\u2028\u2029]")  # 道に入れない制御の字と、行と段落を分ける字
 DRIVE_RE = re.compile(r"^[A-Za-z]:")  # Windows の C: で始まる道（C:\… も C:a.jpg も）
+
+
+def _time_text(v: object) -> str:
+    """前書きの time を 'HH:MM:SS' の字に。引用符の無い 10:00:00 は、YAML が 60 進の数（36000）として読むので戻す。
+
+    YAML が 60 進の数にするのは頭が 1〜9 の時だけ（00:10:00 は字のまま）なので、H:MM:SS（1〜23 時）から来た数は
+    3600 以上。HH:MM（二つ組、10:00 → 600）から来た数は 1439 以下なので戻さず、前と同じ誤りにする（違う時刻に読まない）。
+    """
+    if isinstance(v, int) and not isinstance(v, bool) and 3600 <= v < 24 * 3600:
+        return f"{v // 3600:02d}:{v // 60 % 60:02d}:{v % 60:02d}"
+    return str(v)
 
 
 def photo_path_ok(rel: object) -> bool:
@@ -461,6 +529,7 @@ def photo_path_ok(rel: object) -> bool:
     s = rel
     return (
         bool(s)
+        and not CONTROL_RE.search(s)  # 改行で、Claude への依頼の文に見出しや行を足させない（検-051）
         and not s.startswith("/")
         and not DRIVE_RE.match(s)
         and "\\" not in s
@@ -479,6 +548,37 @@ def coord_ok(c: object) -> bool:
         return False
     lat, lon = float(c[0]), float(c[1])
     return math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """記録のファイルを、隣の一時のファイルに書いてから置き換える（途中で止まっても元のファイルが切れずに残る）。
+
+    settings.write_secret と同じ形: 一時のファイルの名は書くたびに違い、O_EXCL で新しく作る（先に置かれた物や
+    symlink を辿らない）。誤りの時は一時のファイルを消す。許可は、元のファイルが在ればその物、無ければ今まで通り
+    （umask に従う）。改行は \\n のまま（Windows でも）。錠は無い。
+
+    path が symlink の時は、リンクを解いた先の本物のファイルに書き（一時のファイルもその隣）、リンクは残す（本人が
+    記録を別の盤に置いて繋いでいる形のため）。指す先の無いリンクは、指す先に作る（前の write_text と同じ）。
+    """
+    path = Path(path)
+    if path.is_symlink():
+        path = Path(os.path.realpath(path))
+    data = text.encode("utf-8")  # 書けない字はここで落ちる（元のファイルに触る前）
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def one_line(text: object) -> str:
@@ -610,8 +710,8 @@ class Observation(JudgedLines):
     def parse(cls, text: str) -> Observation:
         front, body = split_front(text)
         obs = cls(
-            date=str(front.get("date", "")),
-            time=str(front.get("time", "")),
+            date=str(front.get("date", "")),  # 引用符の無い日付は split_front が 'YYYY-MM-DD' の字にする
+            time=_time_text(front.get("time", "")),
             photos=list(front.get("photos") or []),
             location=front.get("location"),
             lookup=str(front["lookup"]) if front.get("lookup") else None,
@@ -677,13 +777,11 @@ class Observation(JudgedLines):
         parts = [render_front(self.front())]
         if self.kept_preface:
             parts.append(f"{self.kept_preface}\n")
-        parts.append(
-            render_section(f"{H_READING} ({self.model or 'none'})", self.reading, t.get(H_READING, ""))
-        )
+        parts.append(render_section(model_heading(H_READING, self.model), self.reading, t.get(H_READING, "")))
         if self.earlier or t.get(H_EARLIER):
             parts.append(render_section(H_EARLIER, self.earlier, t.get(H_EARLIER, "")))
         if self.checks or t.get(H_CHECKS):
-            heading = f"{H_CHECKS} ({self.checks_model or 'none'})"
+            heading = model_heading(H_CHECKS, self.checks_model)
             parts.append(render_section(heading, self.checks, t.get(H_CHECKS, "")))
         parts.append(render_section(H_DATA, self.data, t.get(H_DATA, "")))
         parts.append(render_section(H_RECORD, self.record, t.get(H_RECORD, "")))
@@ -695,7 +793,7 @@ class Observation(JudgedLines):
         return cls.parse(Path(path).read_text(encoding="utf-8"))
 
     def write(self, path: Path) -> None:
-        Path(path).write_text(self.render(), encoding="utf-8")
+        write_atomic(path, self.render())
 
     # --- 操作
 
@@ -803,7 +901,7 @@ class Plan(JudgedLines):
         parts = [render_front(self.front())]
         if self.kept_preface:
             parts.append(f"{self.kept_preface}\n")
-        parts.append(render_section(f"{H_PLAN} ({self.model or 'none'})", self.reading, t.get(H_PLAN, "")))
+        parts.append(render_section(model_heading(H_PLAN, self.model), self.reading, t.get(H_PLAN, "")))
         if self.earlier or t.get(H_PLAN_EARLIER):
             parts.append(render_section(H_PLAN_EARLIER, self.earlier, t.get(H_PLAN_EARLIER, "")))
         parts.append(render_section(H_DATA, self.data, t.get(H_DATA, "")))
@@ -816,7 +914,7 @@ class Plan(JudgedLines):
         return cls.parse(Path(path).read_text(encoding="utf-8"))
 
     def write(self, path: Path) -> None:
-        Path(path).write_text(self.render(), encoding="utf-8")
+        write_atomic(path, self.render())
 
     @classmethod
     def new(cls, language: str, season: str = "", today: str | None = None) -> Plan:
@@ -889,7 +987,7 @@ class Hypotheses:
         parts.append(render_section(H_HYPOTHESES, self.lines, t.get(H_HYPOTHESES, "")))
         if self.expect or t.get(H_EXPECT):
             parts.append(
-                render_section(f"{H_EXPECT} ({self.model or 'none'})", self.expect, t.get(H_EXPECT, ""))
+                render_section(model_heading(H_EXPECT, self.model), self.expect, t.get(H_EXPECT, ""))
             )
         if self.record or t.get(H_RECORD):
             parts.append(render_section(H_RECORD, self.record, t.get(H_RECORD, "")))
@@ -902,7 +1000,7 @@ class Hypotheses:
         return cls.parse(path.read_text(encoding="utf-8")) if path.exists() else cls()
 
     def write(self, path: Path) -> None:
-        Path(path).write_text(self.render(), encoding="utf-8")
+        write_atomic(path, self.render())
 
     def next_key(self) -> str:
         nums = [int(l.key[1:]) for l in self.lines if CHECK_KEY_RE.match(l.key)]
@@ -1189,7 +1287,7 @@ class Public:
         return cls.parse(Path(path).read_text(encoding="utf-8"))
 
     def write(self, path: Path) -> None:
-        Path(path).write_text(self.render(), encoding="utf-8")
+        write_atomic(path, self.render())
 
     def add(self, obs: Observation, lines: list[Line]) -> None:
         """観察から選んだ行を、その日の下に足す。"""
@@ -1237,6 +1335,11 @@ class Connection:
     dst: str
     word: str
 
+    def __post_init__(self) -> None:
+        # 一行に書く値。改行が在ると、読み戻した時に偽の繋がりの行が出来る（検-047 と同じ）
+        self.date, self.src = fold(str(self.date)), fold(str(self.src))
+        self.dst, self.word = fold(str(self.dst)), fold(str(self.word))
+
     def render(self) -> str:
         return f"- {self.date} {self.src} → {self.dst}: {self.word}"
 
@@ -1255,6 +1358,70 @@ def _distance_m(a: list[float], b: list[float]) -> float:
     dy = (a[0] - b[0]) * 111_320
     dx = (a[1] - b[1]) * 111_320 * math.cos(lat)
     return math.hypot(dx, dy)
+
+
+# 照会で答えなかった元の行（lookup.not_reached）の文の頭。lookup はこの語から文を作り、place.md はこの語で見分ける
+NOT_REACHED_HEADS = {"ja": "届かなかった: ", "en": "Not reached: "}
+
+
+def not_reached(line: Line) -> bool:
+    """照会で答えなかった元の「届かなかった」の行か（文の頭で見分ける）。"""
+    return line.text.startswith(tuple(NOT_REACHED_HEADS.values()))
+
+
+def _merge_data(have: list[Line], lines: list[Line]) -> tuple[list[Line], int]:
+    """place.md の ## Data に照会の行を足す。(新しい行の並び, 足した数)。
+
+    同じ (key, 文) の行は足さない。「届かなかった」の行だけは、その key の今の様子を一行で持つ:
+    届いた行を足す時は、同じ key の「届かなかった」の行を消す。「届かなかった」の行は、同じ key の届いた行が在れば
+    足さず、同じ key の「届かなかった」の行が在れば、その位置で新しい物に置き換える。ほかの行（確認日の違う普通の行）は
+    今まで通り積もる。
+    """
+    out = list(have)
+    added = 0
+    for l in lines:
+        if any(x.key == l.key and x.text == l.text for x in out):
+            continue
+        if not_reached(l):
+            if any(x.key == l.key and not not_reached(x) for x in out):
+                continue
+            old = [i for i, x in enumerate(out) if x.key == l.key and not_reached(x)]
+            if old:
+                out[old[0]] = l
+                out = [x for i, x in enumerate(out) if i not in old[1:]]
+            else:
+                out.append(l)
+        else:
+            out = [x for x in out if not (x.key == l.key and not_reached(x))]
+            out.append(l)
+        added += 1
+    return out, added
+
+
+def _center(obs: Observation) -> list[float] | None:
+    """観察の location の center。無い、形が違う時は None（その観察は距離で選ばない）。"""
+    loc = obs.location
+    return loc.get("center") if isinstance(loc, dict) else None
+
+
+def _read_or_skip(path: Path) -> Observation | None:
+    """観察を一つ読む。読めなければ一行知らせて None（一つ読めないだけで、一覧の命令を全部落とさない。検-052）。
+
+    知らせるのはファイルの名と誤りの型と短い理由だけ（中身の行は出さない。前書きの誤りの文は行を写すので使わない）。
+    """
+    try:
+        return Observation.read(path)
+    except (ValueError, TypeError, yaml.YAMLError, OSError) as e:  # UnicodeDecodeError は ValueError
+        why = "前書きの YAML を読めない" if isinstance(e, yaml.YAMLError) else _short_reason(e)
+        log.warning("観察を読めないので飛ばす: %s（%s: %s）", Path(path).name, type(e).__name__, why)
+        return None
+
+
+def _short_reason(e: Exception) -> str:
+    """誤りの理由を短く。この module の誤りの文は「何は何: 値」の形なので、値（ファイルから来た字）の前まで。"""
+    if isinstance(e, (UnicodeDecodeError, OSError)):
+        return "読めない"
+    return (str(e).splitlines() or [""])[0].split(": ")[0][:80]
 
 
 SENT_NAME = ".sent.json"  # 送った下書きの覚え（public/ の中。点で始まるので public/*.md の索引に入らない）
@@ -1423,17 +1590,15 @@ class Folder:
         同じ kind（自分の畑か候補地か）の物だけから選ぶ。候補地の観察と自分の畑の観察を比べないため。
         """
         cands = []
+        here = _center(before)
         for path in self.list_observations():
             if path.name >= before.filename:
                 continue
-            obs = Observation.read(path)
-            if obs.kind != before.kind:
+            obs = _read_or_skip(path)
+            if obs is None or obs.kind != before.kind:
                 continue
-            if (
-                before.location
-                and obs.location
-                and _distance_m(before.location["center"], obs.location["center"]) > within_m
-            ):
+            there = _center(obs)
+            if here and there and _distance_m(here, there) > within_m:
                 continue
             cands.append(obs)
         return cands[-1] if cands else None
@@ -1445,24 +1610,31 @@ class Folder:
         """
         out: list[Mark] = []
         for path in self.list_observations():
-            obs = Observation.read(path)
-            out += Mark.collect(obs, f"{obs.date} {obs.time}", "observation")
+            obs = _read_or_skip(path)
+            if obs is not None:
+                out += Mark.collect(obs, f"{obs.date} {obs.time}", "observation")
         if self.plan.exists():
             out += Mark.collect(Plan.read(self.plan), "plan", "plan")
         return out
 
+    def _place_parts(self) -> tuple[str, list[tuple[str, str, str]]]:
+        """place.md を (最初の見出しより前の文, [(題の名, 題, 元の字)]) に。元の字は見出しから次の見出しの前まで。"""
+        text = self.place.read_text(encoding="utf-8") if self.place.exists() else ""
+        matches = list(HEADING_RE.finditer(text))
+        head = text[: matches[0].start()] if matches else text
+        parts = []
+        for i, m in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            parts.append((heading_arg(m["title"])[0], m["title"], text[m.start() : end]))
+        return head, parts
+
     def _place_sections(self) -> tuple[list[Line], list[Line]]:
-        """place.md の (data 行, record 行)。無ければ空。"""
-        data: list[Line] = []
-        record: list[Line] = []
-        if self.place.exists():
-            for title, block in split_sections(self.place.read_text(encoding="utf-8")):
-                name = heading_arg(title)[0]
-                if name == H_DATA:
-                    data = parse_lines(block)
-                elif name == H_RECORD:
-                    record = parse_lines(block)
-        return data, record
+        """place.md の (data 行, record 行)。無ければ空。同じ見出しが二つあれば、行を一つにまとめる。"""
+        got: dict[str, list[Line]] = {H_DATA: [], H_RECORD: []}
+        for name, title, raw in self._place_parts()[1]:
+            if name in got:
+                got[name] += parse_lines(raw[raw.index("\n") + 1 :] if "\n" in raw else "")
+        return got[H_DATA], got[H_RECORD]
 
     def place_data(self) -> list[Line]:
         """place.md の data 行。読みに添える。"""
@@ -1472,31 +1644,60 @@ class Folder:
         """place.md の record 行（場所について本人が確かめたこと）。読みに添える。"""
         return self._place_sections()[1]
 
+    def _add_place(self, heading: str, lines: list[Line]) -> int:
+        """place.md の ## Data か ## Record に、無い行だけを足す。足した数を返す（記録の形 §4）。
+
+        ほかの物は元の位置と字のまま残す（検-053）: 最初の見出しより前の文、知らない見出しとその下の文。
+        同じ見出しが二つあれば、行と行の形でない文を一つ目の位置にまとめる（行は消さない）。行の形でない文は、
+        その見出しの行の後に置く（観察の書き戻しと同じ）。見出しが無ければ、終わりに足す。
+        """
+        head, parts = self._place_parts()
+        lines_of: dict[str, list[Line]] = {H_DATA: [], H_RECORD: []}
+        text_of: dict[str, str] = {H_DATA: "", H_RECORD: ""}
+        for name, _, raw in parts:
+            if name in lines_of:
+                got, rest = split_block(raw[raw.index("\n") + 1 :] if "\n" in raw else "")
+                lines_of[name] += got
+                text_of[name] = join_text(text_of[name], rest)
+        if heading == H_DATA:
+            lines_of[H_DATA], added = _merge_data(lines_of[H_DATA], lines)
+        else:
+            have = {(l.key, l.text) for l in lines_of[heading]}
+            new = [l for l in lines if (l.key, l.text) not in have]
+            lines_of[heading] += new
+            added = len(new)
+        if not added:
+            return 0
+
+        def known(name: str) -> str:
+            return render_section(name, lines_of[name], text_of[name])
+
+        chunks: list[tuple[bool, str]] = []  # (知っている見出しか, 字)。知らない物は元の字のまま
+        for name, _, raw in parts:
+            if name not in lines_of:
+                chunks.append((False, raw))
+            elif not any(known_ and c.startswith(f"## {name}\n") for known_, c in chunks):
+                chunks.append((True, known(name)))
+        for name in (H_DATA, H_RECORD):
+            if not any(known_ and c.startswith(f"## {name}\n") for known_, c in chunks):
+                chunks.append((True, known(name)))
+        out, prev_known = head, False
+        for known_, c in chunks:
+            # 書き直す見出しの前後には空行一つ（前の字が空行で終わっていれば足さない）。知らない物どうしは元の字のまま
+            if (known_ or prev_known) and out.strip():
+                out += "" if out.endswith("\n\n") else "\n" if out.endswith("\n") else "\n\n"
+            out += c
+            prev_known = known_
+        write_atomic(self.place, out)
+        return added
+
     def add_place_data(self, lines: list[Line]) -> int:
         """照会の行を place.md の ## Data に足す（無い物だけ。記録の形 §4）。足した数を返す。"""
-        data, record = self._place_sections()
-        have = {(l.key, l.text) for l in data}
-        new = [l for l in lines if (l.key, l.text) not in have]
-        if not new:
-            return 0
-        data += new
-        self.place.write_text(
-            f"## {H_DATA}\n{render_lines(data)}\n\n## {H_RECORD}\n{render_lines(record)}\n", encoding="utf-8"
-        )
-        return len(new)
+        return self._add_place(H_DATA, lines)
 
     def add_place_record(self, lines: list[Line]) -> int:
         """本人の言葉を place.md の ## Record に足す（無い物だけ）。足した数を返す。"""
-        data, record = self._place_sections()
-        have = {(l.key, l.text) for l in record}
-        new = [l for l in lines if (l.key, l.text) not in have]
-        if not new:
-            return 0
-        record += new
-        self.place.write_text(
-            f"## {H_DATA}\n{render_lines(data)}\n\n## {H_RECORD}\n{render_lines(record)}\n", encoding="utf-8"
-        )
-        return len(new)
+        return self._add_place(H_RECORD, lines)
 
     def add_connection(self, c: Connection) -> None:
         with self.connections.open("a", encoding="utf-8") as f:

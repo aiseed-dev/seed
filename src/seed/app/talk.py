@@ -684,14 +684,17 @@ def loose_text(app: App, groups: list[loose.Group]) -> str:
             lines.append(loose_t(app, "loose_near", path=it.rel, field=it.field, m=it.metres))
     if len(items) > LOOSE_SHOWN:
         lines.append(app.t("loose_more", n=len(items) - LOOSE_SHOWN))
-    # もう入っている写真の在るフォルダーは、名で（全部か、何枚のうち何枚か）
+    # もう入っている写真の在るフォルダーは、名で（全部か、何枚のうち何枚か）。撮った時刻だけが同じ写真は、
+    # 「たぶん入っている」として分けて言う（中身が同じとは確かめていない。検-048）
     known = [g for g in groups if g.all_in or g.some_in]
     for g in known[:LOOSE_DIRS_SHOWN]:
-        if g.all_in:
+        n_in = len(g.items) - len(g.loose) - len(g.maybe)
+        if g.all_in and not g.maybe:
             lines.append(app.t("loose_dir_all", folder=g.folder))
-        else:
-            n_in = len(g.items) - len(g.loose)
+        elif n_in:
             lines.append(app.t("loose_dir_some", folder=g.folder, total=len(g.items), n=n_in))
+        if g.maybe:
+            lines.append(app.t("loose_dir_maybe", folder=g.folder, n=len(g.maybe)))
     if len(known) > LOOSE_DIRS_SHOWN:
         lines.append(app.t("loose_more_dirs", n=len(known) - LOOSE_DIRS_SHOWN))
     first = items[0]
@@ -747,6 +750,8 @@ async def place_loose(app: App, text: str) -> bool:
     gone = [p for p in loose.removable(app.state.get("loose") or []) if p in touched]
     if gone:
         say(app, app.t("loose_remove"), commands=[loose.rm_command(p) for p in gone])
+    if any(g.path in touched and g.all_in and g.maybe for g in app.state.get("loose") or []):
+        say(app, app.t("loose_maybe_kept"))  # 消す命令を出さない訳（時刻だけが同じ写真が残っている）
     app.refresh()
     return True
 

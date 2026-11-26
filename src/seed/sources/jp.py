@@ -45,6 +45,9 @@ from PIL import Image
 from . import GSI, PORTAL, USER_AGENT, Point
 
 TIMEOUT = 10  # a slow tile server must not stall init
+# 一つの答えを読む長さの上限。tests/fixtures/lookup_jp_niihama の答えは大きい物で 150 KB ほど（土壌のタイル、
+# muni.js 89 KB、地形分類の geojson 59 KB）。その 50 倍ほどの切りの良い値（検-051）
+MAX_ANSWER_BYTES = 8 * 1024 * 1024
 EARTH_M = 40075016.686
 
 # ベクトルタイル「地形分類」: code → (class, 土地条件図 / 治水地形分類図 name).
@@ -202,11 +205,14 @@ def get_bytes(url: str) -> bytes | None:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return r.read()
+            data = r.read(MAX_ANSWER_BYTES + 1)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         raise
+    if len(data) > MAX_ANSWER_BYTES:  # 失敗として扱う（lookup が、届かなかった、の行にする）
+        raise ValueError(f"answer over {MAX_ANSWER_BYTES} bytes: {url}")
+    return data
 
 
 def _json(url: str):

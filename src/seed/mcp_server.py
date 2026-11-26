@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
-import ipaddress
 import re
 from pathlib import Path
 
@@ -253,13 +252,13 @@ def build(project: Path) -> MCPServer:
     return server
 
 
+# mcp の部品が、外の頁からの要求を断る守り（Host・Origin の照合）を入れるのは、この三つで待つ時だけ。
+# 127.0.0.2 なども PC の中だが、守りが入らないので、外に開く時と同じに一行を出す（検-003）
+GUARDED_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return host in GUARDED_HOSTS
 
 
 def run(project: Path, http: bool = False, port: int = PORT, host: str = "127.0.0.1") -> None:

@@ -66,6 +66,8 @@ def write_index(public_dir: Path, connections_dir: Path, out: Path | None = None
     index = build_index(public_dir, connections_dir)
     out = Path(out) if out else Path(public_dir) / "index.json"
     tmp = out.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.write_text(
+        json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n"
+    )  # Windows でも \n のまま（検-044）
     os.replace(tmp, out)
     return index

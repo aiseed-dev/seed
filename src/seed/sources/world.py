@@ -51,6 +51,9 @@ SOIL = {
     "sand": ("sand", 10, " %"),
 }
 OVERPASS = "https://overpass-api.de/api/interpreter"
+# 一つの答えを読む長さの上限。標高、Macrostrat、SoilGrids、シームレス地質図の答えは数 KB、Overpass と
+# Wikipedia（件数を絞って頼む）も数百 KB まで。jp.py と同じ切りの良い値（検-051）
+MAX_ANSWER_BYTES = 8 * 1024 * 1024
 
 
 def get_json(url: str, data: dict | None = None, timeout: float = 60, tries: int = 3):
@@ -61,7 +64,10 @@ def get_json(url: str, data: dict | None = None, timeout: float = 60, tries: int
         req = urllib.request.Request(url, data=body, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.loads(r.read().decode("utf-8"))
+                raw = r.read(MAX_ANSWER_BYTES + 1)
+            if len(raw) > MAX_ANSWER_BYTES:  # 失敗として扱う（lookup が、届かなかった、の行にする）
+                raise ValueError(f"answer over {MAX_ANSWER_BYTES} bytes: {url}")
+            return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code != 429 and e.code < 500 or i == tries - 1:
                 raise

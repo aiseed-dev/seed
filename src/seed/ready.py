@@ -99,6 +99,7 @@ def logged_in(path: str) -> bool | None:
             [path, *STATUS_ARGS],
             capture_output=True,
             text=True,
+            encoding="utf-8",  # claude の出力は utf-8（検-044）
             errors="replace",
             timeout=STATUS_TIMEOUT_S,
             check=False,
@@ -124,6 +125,7 @@ def start_login(path: str):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",  # claude の出力は utf-8（検-044）
         bufsize=1,
         errors="replace",
     )

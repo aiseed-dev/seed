@@ -33,6 +33,8 @@ ENV_SERVER = "SEED_SERVER_URL"
 ENV_TALK_SERVER = "SEED_TALK_SERVER"
 # 同じく、始めた時の描く機械（seed grow --draw。--server の無い時に解ける値、無ければ空）
 ENV_TALK_DRAW = "SEED_TALK_DRAW"
+# 同じく、始めた時の根（プロジェクトのフォルダーを解いた道）。命令の道はこの外を指さない（検-055）
+ENV_TALK_ROOT = "SEED_TALK_ROOT"
 ENV_CREDENTIALS = "SEED_CREDENTIALS"  # 秘密の置き場を変える（テストや別の人）
 DEFAULT_CREDENTIALS = "~/.config/seed/credentials.toml"
 CREDENTIALS_FILENAME = "credentials.toml"
@@ -275,8 +277,9 @@ def read_credentials(path: Path) -> dict:
 
 
 def _toml_str(v: str) -> str:
-    # JSON の文字の書き方は TOML の basic string として読める
-    return json.dumps(str(v), ensure_ascii=False)
+    # JSON の文字の書き方は TOML の basic string として読める。JSON は \x00〜\x1f を逃がすが、TOML が断る DEL（\x7f）は
+    # そのまま書くので、\u007f に逃がす（書いた seed.toml や fields.toml が読めなくなる。検-054）
+    return json.dumps(str(v), ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _toml_value(v) -> str:

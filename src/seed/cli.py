@@ -33,6 +33,7 @@ from .records import (
     PUBLIC_PHOTOS_MAX,
     READING_KEYS,
     RECORD_KEYS,
+    WORD_MAX,
     Folder,
     Hypotheses,
     Line,
@@ -120,15 +121,85 @@ def observation_name(obs: Observation) -> str:
     return obs.filename.removesuffix(".md")
 
 
+class TalkOutside(Exception):
+    """話すから打たれた命令が、話すを始めた時の根の外へ届く（検-055）。args は (文の鍵, 道)。"""
+
+
+def talk_root() -> Path | None:
+    """話すの Claude Code から打たれた時（SEED_TALK_ROOT が在る）、話すを始めた時の根。人が打つ時は None。"""
+    got = os.environ.get(settings_mod.ENV_TALK_ROOT)
+    return None if got is None else Path(got).expanduser().resolve()
+
+
+def check_talk_path(path: Path | str) -> None:
+    """話すから打たれた時、道が根とその下（fields/* を含む）の外なら TalkOutside。解いた道（リンクを辿った先）で比べる。"""
+    root = talk_root()
+    if root is None:
+        return
+    try:
+        inside = Path(path).expanduser().resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        inside = False
+    if not inside:
+        raise TalkOutside("talk_outside", str(path))
+
+
 def find_observation(folder: Folder, name: str) -> Path:
-    """'2026-11-05-142107'、'…md'、道のどれでも。"""
+    """'2026-11-05-142107'、'…md'、道のどれでも。話すから打たれた時、道は根の中だけ（check_talk_path）。"""
     p = Path(name)
     if p.suffix == ".md" and p.exists():
+        check_talk_path(p)
         return p
     cand = folder.observations / f"{p.name.removesuffix('.md')}.md"
     if cand.exists():
         return cand
     raise FileNotFoundError(name)
+
+
+def unreadable(e: Exception) -> str:
+    """読めない記録の誤りの短い形: 型の名と、在ればファイルの行の番号と、seed が書いた理由（検-056）。
+
+    ファイルの中身の字は出さない。PyYAML の誤りの文はファイルの行を写すので、型の名と行だけにする。
+    """
+    mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
+    line = getattr(mark, "line", None)
+    # 前書きの YAML の印は前書きの中の行（0 から）。ファイルでは 1 行目の --- の次から
+    where = type(e).__name__ + (f", line {line + 2}" if isinstance(line, int) else "")
+    why = _seed_reason(e)
+    return f"{where}: {why}" if why else where
+
+
+def _seed_reason(e: Exception) -> str:
+    """誤りのうち、seed が書いた決まった文だけ。無ければ空。
+
+    - records の _FrontLoader の誤り（錨・別名、入れ子の深さ）は ComposerError で、context が無く、problem が
+      「前書き」で始まる seed の文。PyYAML 自身の problem（英語。ファイルの字を含む事が在る）は出さない。
+    - load_front の大きすぎる・深すぎるは、素の yaml.YAMLError（PyYAML は素の YAMLError を出さない）。
+    - ValueError と TypeError は records の「何は何: 値」の形なので、値（ファイルから来た字）の前まで
+      （records._short_reason と同じ切り方）。
+    """
+    import yaml
+
+    if isinstance(e, yaml.MarkedYAMLError):
+        problem = e.problem or ""
+        return problem if e.context is None and problem.startswith("前書き") else ""
+    if isinstance(e, yaml.YAMLError):
+        return str(e).splitlines()[0][:80] if type(e) is yaml.YAMLError and str(e) else ""
+    if isinstance(e, (UnicodeDecodeError, OSError)):
+        return "読めない"
+    if isinstance(e, (ValueError, TypeError)):
+        return (str(e).splitlines() or [""])[0].split(": ")[0][:80]
+    return ""
+
+
+def has_control(name: str) -> bool:
+    """制御の字（U+0000〜U+001F、U+007F）が在るか。名に在ると seed.toml と一覧が読めなくなる（検-054）。"""
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in name)
+
+
+def shown_name(name: str) -> str:
+    """制御の字を「\\x」と二桁の十六進に替えた名（端末に字のまま出さない）。"""
+    return "".join(f"\\x{ord(c):02x}" if ord(c) < 0x20 or ord(c) == 0x7F else c for c in name)
 
 
 def split_tags(text: str | None) -> list[str]:
@@ -867,7 +938,7 @@ def cmd_observe(st: Settings, args) -> int:
         if not sep or key.strip() not in RECORD_KEYS or not text.strip():
             _err(s("say_format", lg))
             return 1
-        obs.say(key.strip(), text.strip())
+        obs.say(key.strip(), one_line(text))  # 本人の文を一行に（行や見出しを足させない）
     if args.candidate:
         obs.kind = "candidate"
     try:
@@ -1000,11 +1071,19 @@ def _identify_and_report(st, folder, obs, stems, via, quiet_if_unavailable=False
 
 def cmd_identify(st: Settings, args) -> int:
     """草の名を Pl@ntNet で確かめる（設計書 §17）。observe の後に、写真を選んで。"""
+    import yaml
+
     lg = st.language
     try:
         path, obs = _load_obs(st, args.observation)
     except FileNotFoundError:
         _err(s("observation_not_found", lg, name=args.observation))
+        return 1
+    except (ValueError, TypeError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
+        _err(s("record_unreadable", lg, name=args.observation, why=unreadable(e)))
+        return 1
+    if not isinstance(obs, Observation):  # plan、hypotheses は草の名を確かめる写真を持たない
+        _err(s("not_an_observation", lg, name=args.observation))
         return 1
     via = "server" if args.server else "local" if args.local else None
     code = _identify_and_report(st, st.records, obs, args.photos or None, via)
@@ -1014,15 +1093,21 @@ def cmd_identify(st: Settings, args) -> int:
 
 
 def cmd_mark(st: Settings, args) -> int:
+    import yaml
+
     lg = st.language
     try:
         path, obs = _load_obs(st, args.observation)
-        # 理由は一行に（改行や行の区切りで、行や見出しを足させない。records.one_line）
-        reason = None if args.reason is None else one_line(args.reason)
-        obs.mark(args.key, args.verdict, reason, args.text)
     except FileNotFoundError:
         _err(s("observation_not_found", lg, name=args.observation))
         return 1
+    except (ValueError, TypeError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
+        _err(s("record_unreadable", lg, name=args.observation, why=unreadable(e)))
+        return 1
+    try:
+        # 理由は一行に（改行や行の区切りで、行や見出しを足させない。records.one_line）
+        reason = None if args.reason is None else one_line(args.reason)
+        obs.mark(args.key, args.verdict, reason, args.text)
     except KeyError as e:
         _err(str(e.args[0]))
         return 1
@@ -1041,8 +1126,8 @@ def cmd_say(st: Settings, args) -> int:
     except FileNotFoundError:
         _err(s("observation_not_found", lg, name=args.observation))
         return 1
-    except (ValueError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
-        _err(str(e))
+    except (ValueError, TypeError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
+        _err(s("record_unreadable", lg, name=args.observation, why=unreadable(e)))
         return 1
     obs.write(path)
     _out(s("said_added", lg, key=args.key))
@@ -1064,7 +1149,7 @@ def publish_file(st: Settings, path: Path) -> int:
         return 1
     except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _err(s("fix_these", lg) + ":")
-        _err(f"- {path.name}: {e}")
+        _err(f"- {path.name}: {unreadable(e)}")  # 型の名と行だけ（ファイルの中身の字は出さない。検-056）
         return 1
     bad = pub.check()
     if not pub.days:
@@ -1120,15 +1205,27 @@ def cmd_publish(st: Settings, args) -> int:
 
     lg = st.language
     if args.file:
-        return publish_file(st, Path(args.file).expanduser())
+        path = Path(args.file).expanduser()
+        check_talk_path(path)  # 話すからは、根の外のファイルを読んでサーバーへ送らない（検-055）
+        return publish_file(st, path)
     if not (args.observations and args.id and args.place and args.word):
         _err(s("publish_needs", lg))
         return 1
+    import yaml
+
     try:
-        observations = [_load_obs(st, n)[1] for n in args.observations]
+        loaded = [(n, _load_obs(st, n)[1]) for n in args.observations]
     except FileNotFoundError as e:
         _err(s("observation_not_found", lg, name=e.args[0]))
         return 1
+    except (ValueError, TypeError, yaml.YAMLError) as e:  # 錨・別名、大きすぎる前書きは yaml.YAMLError
+        _err(s("record_unreadable", lg, name=" ".join(args.observations), why=unreadable(e)))
+        return 1
+    not_obs = [n for n, o in loaded if not isinstance(o, Observation)]  # plan、hypotheses は公開に入らない
+    if not_obs:
+        _err(s("not_an_observation", lg, name=not_obs[0]))
+        return 1
+    observations = [o for _, o in loaded]
     try:
         chosen = resolve_photos(observations, args.photo) if args.photo else None
     except ValueError as e:
@@ -1210,19 +1307,28 @@ def plan_steps(lg: str, folder: Folder, folder_label: str | None = None) -> str:
     return s("plan_steps", lg, folder=folder_label or folder.root, skill=folder.skill / "SKILL.md")
 
 
+SEASON_MAX = WORD_MAX  # plan --season の字の数の上限（公開の一言と同じ一行の値の上限）
+
+
 def cmd_plan(st: Settings, args) -> int:
     from . import handbook, local
     from .client import ClientError
+    from .prompts import clean_text
 
     folder, lg = st.records, st.language
+    season = one_line(args.season) if args.season else ""
+    if len(season) > SEASON_MAX:  # 書く前に断る（長い前書きは plan.md を読めなくする。検-056）
+        _err(s("plan_season_long", lg, n=SEASON_MAX))
+        return 1
     prepare(folder)
     plan = load_plan(st, folder)
-    if args.season:
-        plan.season = args.season
+    if season:
+        plan.season = season
+    # 本人の文も、Claude の答えを行にする所と同じ掃除を通す（改行と判定の矢印で、行や見出しを足させない。検-047）
     for text in args.decided or []:
-        plan.say("decided", text)
+        plan.say("decided", clean_text(text))
     for text in args.did or []:
-        plan.say("did", text)
+        plan.say("did", clean_text(text))
     code = 0
     how = (
         "claude_code" if args.claude_code else "local" if (args.local or local.available()) else "claude_code"
@@ -1266,7 +1372,11 @@ def cmd_photos(st: Settings, args) -> int:
 
 
 def _is_loopback(host: str) -> bool:
-    """mcp_server.is_loopback と同じ見方（mcp の部品が無くても app は開くので、ここに置く）。"""
+    """この PC の中の番地か（127.0.0.0/8、::1、localhost）。mcp の部品が無くても app は開くので、ここに置く。
+
+    mcp_server.is_loopback は三つの番地だけを見る（部品の守りが入る番地）。app の画面には番地で入る守りが無いので、
+    127.0.0.2 なども PC の中として一行を出さない。
+    """
     if host == "localhost":
         return True
     try:
@@ -1562,6 +1672,7 @@ def cmd_grow(st: Settings, args) -> int:
             src = (
                 folder.root / src
             )  # 手引きの「seed grow --render grow/<日>/scenario.json」はフォルダーからの道
+        check_talk_path(src)  # 話すからは、根の外の JSON を記録のフォルダーへ写さない（検-055）
         try:
             scenario = _read_scenario(src)
         except (OSError, ValueError, TypeError) as e:
@@ -1643,6 +1754,7 @@ def grow_draw(st: Settings, args, folder: Folder, plan: Plan, lg: str) -> int:
         return 2
     photos = [Path(p).expanduser() for p in args.photo]
     for p in photos:
+        check_talk_path(p)  # 話すからは、根の外の写真を描く機械へ送らない（検-055）
         if not p.is_file():
             _err(s("draw_no_photo", lg, path=p))
             return 2
@@ -1854,14 +1966,28 @@ def cmd_procedure(st: Settings, args) -> int:
 # ---------------------------------------------------------------- seed project（プロジェクトの一覧。記録の形 §19）
 
 
+def _save_fields(fl, lg: str) -> bool:
+    """一覧を書く。在る一覧が読めない時は書かずに一行（fields.FieldsUnreadable。前の名を消さない）で False。"""
+    try:
+        fields_mod.save_fields(fl)
+    except fields_mod.FieldsUnreadable:
+        _err(s("fields_unreadable", lg, path=fields_mod.fields_path()))
+        return False
+    return True
+
+
 def cmd_project(st: Settings | None, args) -> int:
     """プロジェクトの一覧（fields.toml）を足す・見る・切り替える。seed.toml は読まない・作らない。"""
     lg = lang.default_language(None)
     fl = fields_mod.load_fields()
     path = fields_mod.fields_path()
     if args.act == "add":
+        if has_control(args.name):  # 一覧の TOML が読めなくなる（検-054）
+            _err(s("name_control", lg, name=shown_name(args.name)))
+            return 1
         fl.add(args.name, args.path)
-        fields_mod.save_fields(fl)
+        if not _save_fields(fl, lg):
+            return 1
         _out(s("project_added", lg, name=args.name, folder=args.path, path=path))
         return 0
     if args.act == "use":
@@ -1870,7 +1996,8 @@ def cmd_project(st: Settings | None, args) -> int:
         except fields_mod.UnknownField:
             _err(s("project_unknown", lg, name=args.name, path=path))
             return 1
-        fields_mod.save_fields(fl)
+        if not _save_fields(fl, lg):
+            return 1
         _out(s("project_used", lg, name=f.name, folder=f.folder))
         return 0
     if not fl.fields:
@@ -2035,7 +2162,13 @@ def cmd_concept(st: Settings, args) -> int:
     folder, lg = st.records, st.language
     if args.act == "mark":
         try:
-            concepts.mark(folder, args.noun, args.verdict, args.reason, args.instead)
+            concepts.mark(  # 理由と代わりの名詞は一行に（行や見出しを足させない。検-056）
+                folder,
+                args.noun,
+                args.verdict,
+                None if args.reason is None else one_line(args.reason),
+                one_line(args.instead) if args.instead else args.instead,
+            )
         except KeyError as e:
             _err(str(e.args[0]))
             return 1
@@ -2157,12 +2290,18 @@ def cmd_field(st: Settings | None, args) -> int:
     """プロジェクトの中の畑を作る・選ぶ・見る。前の seed field add は seed project add に回す。"""
     lg = lang.default_language(None)
     if args.act == "add":  # 前の名（プロジェクトの一覧に足す）
+        if talk_root() is not None:  # 話すからは、プロジェクトの一覧を変えない（検-055）
+            raise TalkOutside("talk_no_project_list", args.name)
         _err(s("field_add_alias", lg))
         return cmd_project(st, args)
     project = _field_project(args)
+    check_talk_path(project)
     names = settings_mod.field_names(project)
     if args.act == "new":
         name = args.name
+        if has_control(name):
+            _err(s("name_control", lg, name=shown_name(name)))
+            return 1
         if not name or "/" in name or "\\" in name or name.startswith("."):
             _err(s("field_new_bad", lg, name=name))
             return 1
@@ -2194,6 +2333,8 @@ def cmd_field(st: Settings | None, args) -> int:
             _out(s("field_set", lg, name=args.name, project=project))
             return 0
         if fields_mod.load_fields().get(args.name) is not None:  # 前の意味: プロジェクトの一覧の名
+            if talk_root() is not None:  # 話すからは、プロジェクトの一覧の今の物を変えない（検-055）
+                raise TalkOutside("talk_no_project_list", args.name)
             _err(s("field_use_project", lg, name=args.name))
             return cmd_project(st, args)
         _err(s("field_unknown", lg, name=args.name, project=project, path=fields_mod.fields_path()))
@@ -2741,6 +2882,14 @@ FIELD_ONLY = frozenset(
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        return _main(args)
+    except TalkOutside as e:  # 話すから打たれ、根の外へ届く命令（検-055）。何も書かずに一行
+        _err(s(e.args[0], lang.default_language(None), path=e.args[1]))
+        return 1
+
+
+def _main(args) -> int:
     if args.command in ("field", "project", "import", "mcp"):
         return COMMANDS[args.command](None, args)
     try:
@@ -2753,6 +2902,8 @@ def main(argv: list[str] | None = None) -> int:
     except fields_mod.UnknownField as e:
         _err(s("project_unknown", lang.default_language(None), name=e.name, path=fields_mod.fields_path()))
         return 1
+    # 話すから打たれた時、解いたフォルダー（--folder、--field、今のプロジェクト、SEED_FOLDER）は根の中だけ（検-055）
+    check_talk_path(args.folder or settings_mod.default_folder())
     if args.command == "app":
         if pick is not None:  # プロジェクトの畑を指した: アプリはその畑で開く
             base = Path(args.folder).expanduser() if args.folder else settings_mod.default_folder()

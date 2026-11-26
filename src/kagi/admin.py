@@ -78,6 +78,7 @@ ACT = {
     "admin.approve": "管理: 記録を載せた",
     "admin.return": "管理: 記録を戻した",
     "publish.state": "公開の今を見た",
+    "gate": "門: 続けて断った分をまとめた・止めた",
 }
 REASON_MAX = 200  # 戻す理由（サーバーと同じ上限。HTML と連絡先らしい物はサーバーが断る）
 
@@ -675,6 +676,25 @@ def note_audit(
         why = str(e) if isinstance(e, ValueError) else type(e).__name__
         return f"kagi の記録に書けなかった（{why}）"
     return None
+
+
+def place_conn(d: Path, url: str, token: str, env=None) -> str | None:
+    """管理者の token を机に置く（入れ替えも）。記録には先と置いた事だけ。token の値は書かない（K-06）。"""
+    save_conn(d, url, token)
+    host = urllib.parse.urlsplit(check_url(url)).hostname
+    return note_audit(d, "seed.admin_token.save", f"{host}: 管理者の token を置いた", env)
+
+
+def forget_conn_noted(d: Path, env=None) -> str | None:
+    """管理者の token を机から外す。置いていなければ何も書かない。"""
+    try:
+        conn = load_conn(d)
+        host = conn.host if conn else None
+    except Refused:
+        host = "?"  # 読めないファイルも外す
+    if not forget_conn(d):
+        return None
+    return note_audit(d, "seed.admin_token.forget", f"{host}: 管理者の token を外した", env)
 
 
 def issue_token(d: Path, client: Client, name: str, scope: str, days: str, note: str = "", env=None):

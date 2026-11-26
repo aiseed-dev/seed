@@ -149,7 +149,11 @@ class App:
     # --- 畑（記録の形 §19。切り替えは「話す」の設定の札から）
     async def switch_field(self, name: str) -> None:
         """畑を切り替える: current を書き、設定とフォルダーを読み直して、今の画面を描き直す。"""
-        folder = fields_mod.switch_field(name)
+        try:
+            folder = fields_mod.switch_field(name)
+        except fields_mod.FieldsUnreadable:  # 在る一覧が読めない。書かずに止め、画面に一言（落ちない）
+            self.toast(self.t("fields_unreadable", path=fields_mod.fields_path()))
+            return
         self.open_folder(str(folder))
         await self.go(urlparse(self.page.route or "/").path or "/")
 
@@ -169,7 +173,11 @@ class App:
 
     async def open_other_folder(self, folder: str) -> None:
         """別のフォルダーを開く: 一覧に覚えて current にし、設定を読み直して、今の画面を描き直す。"""
-        fields_mod.remember_folder(folder)
+        try:
+            fields_mod.remember_folder(folder)
+        except fields_mod.FieldsUnreadable:  # 在る一覧が読めない。書かずに止め、画面に一言（落ちない）
+            self.toast(self.t("fields_unreadable", path=fields_mod.fields_path()))
+            return
         self.open_folder(folder)
         await self.go(urlparse(self.page.route or "/").path or "/")
         self.page.run_task(talk.tell_loose, self)

@@ -42,6 +42,10 @@ SECONDS = 3.0
 FPS = 24
 FADE = 0.5  # mp4 の場面の間の重ね（秒）
 TERMS_CHECKED = "2026-11-04"  # 利用の条件を Claude が読んだ日
+# 一枚のタイルを読む長さの上限。tests/fixtures の地理院・農研機構のタイルは大きい物で 150 KB ほど
+MAX_TILE_BYTES = 8 * 1024 * 1024
+# 一枚のタイルの画素の上限。タイルは 256x256。その四倍の辺まで
+MAX_TILE_PIXELS = (4 * TILE) ** 2
 
 SOIL = "https://soil-inventory.rad.naro.go.jp/tile/figure"
 
@@ -169,8 +173,10 @@ class HttpFetch:
         wait = self._last + self.pause - time.monotonic()
         if wait > 0:
             time.sleep(wait)
+        from .client import read_capped
+
         try:
-            r = self.client.get(url)
+            r = read_capped(self.client, "GET", url, MAX_TILE_BYTES)  # 超えれば TooLarge（Tiles.get が省く）
         finally:
             self._last = time.monotonic()
         if r.status_code == 404:
@@ -198,8 +204,7 @@ class Tiles:
         none = png.with_suffix(".none")
         if png.exists():
             self.cached += 1
-            with Image.open(png) as im:
-                return im.convert("RGBA")
+            return _tile_image(png)
         if none.exists():
             self.cached += 1
             self.missing += 1
@@ -216,13 +221,25 @@ class Tiles:
             none.touch()
             self.missing += 1
             return None
-        try:
-            with Image.open(io.BytesIO(data)) as im:
-                img = im.convert("RGBA")
-        except (UnidentifiedImageError, OSError) as e:
-            raise FetchFailed("not an image") from e
+        img = _tile_image(io.BytesIO(data))
         img.save(png)
         return img
+
+
+def _tile_image(src) -> Image.Image:
+    """タイルを RGBA で開く。photos._open と同じ守り（画素が多すぎる、読めない）と、タイルの画素の上限。
+
+    読めない一枚は FetchFailed（その場面を省く。命令は続ける）。
+    """
+    try:
+        with Image.open(src) as im:
+            if im.width * im.height > MAX_TILE_PIXELS:
+                raise FetchFailed("too many pixels")
+            return im.convert("RGBA")
+    except Image.DecompressionBombError as e:
+        raise FetchFailed("too many pixels") from e
+    except (UnidentifiedImageError, OSError, ValueError) as e:
+        raise FetchFailed("not an image") from e
 
 
 # ---------------------------------------------------------------- 地図の窓

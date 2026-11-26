@@ -89,7 +89,10 @@ def load_image_as_data_url(path: Path, max_side: int = 2048) -> tuple[str, int, 
     SAM reports coordinates in the pixels of the media *as sent*, so the size
     returned here is the frame size every mask refers to.
     """
-    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    from .photos import _open  # photos と同じ守り（画素が多すぎる、読めない → PhotoError）
+
+    with _open(Path(path)) as src:
+        im = ImageOps.exif_transpose(src).convert("RGB")
     im.thumbnail((max_side, max_side))
     from io import BytesIO
 
@@ -126,6 +129,38 @@ async def _segment_one(
     return records_to_concept(concept, width, height, result.records)
 
 
+MASK_AREA_FACTOR = 4  # 覆いの画素は、送った絵の画素のこの倍まで（縁からはみ出す物を許す）
+
+
+@dataclass
+class _Bounds:
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+def _mask_in_frame(r, width: int, height: int):
+    """SAM の覆いを解く。大きすぎる、解けない、枠より小さい物は None（解く前に大きさを見る）。"""
+    m = r.mask
+    try:
+        mw, mh = int(m.width), int(m.height)
+        b = _Bounds(int(r.bounds.left), int(r.bounds.top), int(r.bounds.right), int(r.bounds.bottom))
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+    if mw <= 0 or mh <= 0 or mw * mh > MASK_AREA_FACTOR * width * height:
+        return None
+    if b.right - b.left > mw or b.bottom - b.top > mh or b.right < b.left or b.bottom < b.top:
+        return None
+    try:
+        raster = np.frombuffer(decode_mask_to_raster(m), dtype=np.uint8)
+    except Exception:  # noqa: BLE001  解けない覆い（meta_sam_parser の誤り）
+        return None
+    if raster.size != mw * mh:
+        return None
+    return b, raster.reshape(mh, mw)
+
+
 def records_to_concept(concept: str, width: int, height: int, records) -> ConceptResult:
     """Pure function: parser records -> ConceptResult. Testable without the API."""
     out = ConceptResult(concept=concept, width=width, height=height)
@@ -135,12 +170,15 @@ def records_to_concept(concept: str, width: int, height: int, records) -> Concep
         if isinstance(r, SegmentationBoxRecord):
             boxes[r.object_id] = r
         elif isinstance(r, SegmentationMaskRecord):
-            b = r.bounds
-            raster = np.frombuffer(decode_mask_to_raster(r.mask), dtype=np.uint8)
-            raster = raster.reshape(r.mask.height, r.mask.width)
+            got = _mask_in_frame(r, width, height)
+            if got is None:  # 形の合わない覆いは、その一つだけを読めない物として落とす（検-051）
+                continue
+            b, raster = got
             # Clip to the frame in case a mask runs off the edge.
             top, left = max(b.top, 0), max(b.left, 0)
             bottom, right = min(b.bottom, height), min(b.right, width)
+            if bottom <= top or right <= left:
+                continue
             sub = raster[top - b.top : bottom - b.top, left - b.left : right - b.left]
             union[top:bottom, left:right] |= sub
             box = boxes.get(r.object_id)
@@ -159,7 +197,13 @@ def records_to_concept(concept: str, width: int, height: int, records) -> Concep
 
 
 async def segment_concepts_async(photo: Path, concepts: list[str], max_side: int = SAM_SIDE) -> SegmentResult:
-    image_url, w, h = load_image_as_data_url(photo, max_side)
+    """読めない写真は送らず、覆いの無い結果（concepts が空）にする。その一枚は覆い％の平均に入らない。"""
+    from .photos import PhotoError
+
+    try:
+        image_url, w, h = load_image_as_data_url(photo, max_side)
+    except PhotoError:
+        return SegmentResult(photo=photo, width=0, height=0, concepts={})
     client = _client()
     results = await asyncio.gather(*(_segment_one(client, c, image_url, w, h) for c in concepts))
     return SegmentResult(photo=photo, width=w, height=h, concepts={r.concept: r for r in results})

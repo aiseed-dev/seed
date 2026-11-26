@@ -13,13 +13,15 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
-from .client import ClientError
+from .client import ClientError, TooLarge, read_capped
+from .prompts import clean_text
 from .records import Line
 
 ENV_KEY = "PLANTNET_API_KEY"
@@ -29,6 +31,8 @@ MAX_PER_OBSERVATION = 10  # 一つの観察で送る写真の上限（一日 500
 NB_RESULTS = 5
 MIN_SCORE = 0.05  # これより低い候補は行に書かない
 TIMEOUT = httpx.Timeout(60.0, connect=15.0)
+# 答えを読む長さの上限。候補 5 つで関連の写真無しの答えは 10 KB ほど。外の答えに揃えた切りの良い値（検-051）
+MAX_ANSWER_BYTES = 8 * 1024 * 1024
 ORGANS = ("leaf", "flower", "fruit", "bark", "auto")
 PREFIX = "Pl@ntNet"  # 行の文の頭。読みを置き換えてもこの行は残す（cli.keep_model_lines）
 
@@ -106,25 +110,29 @@ def available() -> bool:
 
 
 def parse(data: dict) -> Identification:
-    """Pl@ntNet の答え（JSON）を候補に。形の合わない物は落とす。"""
+    """Pl@ntNet の答え（JSON）を候補に。形の合わない物は落とす。
+
+    名は clean_text を通す（改行と判定の矢印で、本人の判定や本人の言葉の行を作らせない。検-047）。
+    確からしさが数でない、NaN、0〜1 の外の候補も落とす（行の確からしさにできない）。
+    """
     out: list[Candidate] = []
     for r in data.get("results") or []:
         sp = r.get("species") or {}
-        sci = str(sp.get("scientificNameWithoutAuthor") or sp.get("scientificName") or "").strip()
+        sci = clean_text(str(sp.get("scientificNameWithoutAuthor") or sp.get("scientificName") or ""))
         try:
             score = float(r.get("score") or 0)
         except (TypeError, ValueError):
             continue
-        if not sci or score < MIN_SCORE:
+        if not sci or not math.isfinite(score) or not MIN_SCORE <= score <= 1.0:
             continue
         gbif = (r.get("gbif") or {}).get("id")
         out.append(
             Candidate(
                 scientific=sci,
                 score=score,
-                family=str((sp.get("family") or {}).get("scientificNameWithoutAuthor") or ""),
-                genus=str((sp.get("genus") or {}).get("scientificNameWithoutAuthor") or ""),
-                common=[str(x) for x in (sp.get("commonNames") or []) if x],
+                family=clean_text(str((sp.get("family") or {}).get("scientificNameWithoutAuthor") or "")),
+                genus=clean_text(str((sp.get("genus") or {}).get("scientificNameWithoutAuthor") or "")),
+                common=[c for c in (clean_text(str(x)) for x in (sp.get("commonNames") or []) if x) if c],
                 gbif=str(gbif) if gbif is not None else None,
             )
         )
@@ -160,7 +168,9 @@ def identify(
     }
     try:
         with httpx.Client(timeout=TIMEOUT, transport=transport) as c:
-            r = c.post(API, params=params, files=files, data=data)
+            r = read_capped(c, "POST", API, MAX_ANSWER_BYTES, params=params, files=files, data=data)
+    except TooLarge as e:
+        raise IdentifyError("identify_failed", "Pl@ntNet answer too large") from e
     except httpx.TimeoutException as e:
         raise IdentifyError("identify_unreachable", "Pl@ntNet did not answer") from e
     except httpx.TransportError as e:
@@ -195,7 +205,7 @@ def line_for(
     sep = "、" if language == "ja" else ", "
     names = sep.join(f"{c.name(language)} {c.score:.2f}" for c in cands)
     tail = f"（モデルの読み、{day}）" if language == "ja" else f" (model reading, {day})"
-    return Line("plants", f"{PREFIX}（{photo}）: {names}{tail}", round(cands[0].score, 2))
+    return Line("plants", clean_text(f"{PREFIX}（{photo}）: {names}{tail}"), round(cands[0].score, 2))
 
 
 def is_model_line(line: Line) -> bool:

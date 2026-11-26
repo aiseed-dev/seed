@@ -118,7 +118,8 @@ def test_line_parse_still_reads_the_same():
         "wrong",
         "ススキ (たぶん)",
     )
-    l = Line.parse("- saw: 芽   → farmer: right")
+    # 本人の言葉の key（saw など）の行は、全部を文と読む（検-052）。判定の読みは読みの key で見る
+    l = Line.parse("- emerging: 芽   → farmer: right")
     assert (l.text, l.verdict, l.reason) == ("芽", "right", None)
     assert Line.parse("- saw: a → b").text == "a → b"
 

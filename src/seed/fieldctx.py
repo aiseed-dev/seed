@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import concepts, plants, walk
-from .records import Folder, Observation
+from .records import Folder, Observation, one_line
 
 
 def walk_entries(folder: Folder, obs: Observation) -> list[dict]:
@@ -41,11 +41,12 @@ def lines(folder: Folder, obs: Observation, previous: Observation | None = None)
         lab = walk.labels(entries, rings)
         out += ["", "## 写真の位置（歩いた順。zone と emerging の行はこの語と (photos n, m) で書く）"]
         out.append(walk.frame_note(entries, rings))
-        out += [f"- {e['file']}: {lab[e['file']]}" for e in entries]
+        # 写真の名、覆いの名詞、覆いの部品の名は前書きから来るので、一行に畳んでから入れる（改行で見出しや行を足させない。検-051）
+        out += [f"- {one_line(e['file'])}: {lab[e['file']]}" for e in entries]
     if obs.coverage:
         out += [
             "",
-            f"## 写真の覆い％（{obs.cover_model or 'SAM'}。写真の何％をその句が覆ったか、写真の平均）",
+            f"## 写真の覆い％（{one_line(obs.cover_model) or 'SAM'}。写真の何％をその句が覆ったか、写真の平均）",
             (
                 "0 はその句が何にも当たらなかったということで、その草が無いということではない。"
                 "basis には、割合が SAM の数か、写真からの読みかを書く。"
@@ -53,7 +54,7 @@ def lines(folder: Folder, obs: Observation, previous: Observation | None = None)
         ]
         for noun, pct in obs.coverage.items():
             rng = obs.cover_range.get(noun)
-            out.append(f"- {noun}: {pct}%" + (f"（{rng[0]}〜{rng[1]}）" if rng else ""))
+            out.append(f"- {one_line(noun)}: {pct}%" + (f"（{rng[0]}〜{rng[1]}）" if rng else ""))
     species = concepts.species_in(previous) if previous is not None else []
     species = species or plants.species_of(folder)
     notes = plants.notes_for_prompt(folder, species)

@@ -2,7 +2,8 @@
 """畑に入っていない写真を探す（設計書 §5.17）。読むだけで、何も書かず、動かさず、消さない。
 
 プロジェクトの根から、seed が見ない所（根と各畑の photos/ などの外）に在る写真を探し、もう畑に入っているか
-（畑の photos/ か写真の元の置き場に中身の同じ物、または撮った時刻の同じ JPEG が畑の photos/ に在る）を見る。
+（畑の photos/ か写真の元の置き場に中身の同じ物が在る）を見る。中身は違うが、撮った時刻の同じ名の JPEG が
+畑の photos/ に在る物は「たぶん入っている」（HEIC を JPEG に直して入れた物、縮めて入れた物、同じ秒に撮った別の写真）。
 入っていない写真には、一番近い観察の畑とそこまでの m を付ける。座標そのものは返さない（距離だけ）。
 skill-folder/check.py も同じ物を使う。
 """
@@ -50,6 +51,10 @@ class Item:
     in_seed: bool
     field: str | None = None
     metres: int | None = None
+    # たぶん入っている: 撮った時刻の同じ名の JPEG は畑に在るが、中身が同じかは確かめられない（in_seed も True）。
+    # 入れる候補には出さない（HEIC を JPEG に直した物や縮めた物は、入れ直してもまた「たぶん」になり、同じ写真が
+    # 増え続ける）。消してよいフォルダーにも数えない（同じ秒に撮った別の写真かもしれない。検-048）。
+    maybe: bool = False
 
 
 @dataclass
@@ -68,6 +73,10 @@ class Group:
     @property
     def loose(self) -> list[Item]:
         return [i for i in self.items if not i.in_seed]
+
+    @property
+    def maybe(self) -> list[Item]:
+        return [i for i in self.items if i.maybe]
 
     @property
     def all_in(self) -> bool:
@@ -141,19 +150,25 @@ def taken_of(path: Path):
         return None
 
 
-def jpeg_in_fields(taken, fields: Iterable[Path]) -> bool:
-    """<畑>/photos/<日>/<時分秒>.jpg（同じ秒なら -1, -2 …）が在るか。"""
+def jpegs_at(taken, fields: Iterable[Path]) -> list[Path]:
+    """<畑>/photos/<日>/<時分秒>.jpg と <時分秒>-N.jpg の全部。"""
     if taken is None:
-        return False
+        return []
     day = taken.strftime("%Y-%m-%d")
     stem = taken.strftime("%H%M%S")
+    out = []
     for f in fields:
         d = f / "photos" / day
         if (d / f"{stem}.jpg").is_file():
-            return True
-        if d.is_dir() and any(d.glob(f"{stem}-*.jpg")):
-            return True
-    return False
+            out.append(d / f"{stem}.jpg")
+        if d.is_dir():
+            out.extend(sorted(p for p in d.glob(f"{stem}-*.jpg") if p.is_file()))
+    return out
+
+
+def jpeg_in_fields(taken, fields: Iterable[Path]) -> bool:
+    """<畑>/photos/<日>/<時分秒>.jpg（同じ秒なら -1, -2 …）が在るか（中身は比べない。skill-folder/check.py が使う）。"""
+    return bool(jpegs_at(taken, fields))
 
 
 def read_front(path: Path) -> dict:
@@ -286,8 +301,10 @@ def _item(p: Path, rel: str, keep: set[str], keep_sizes: set[int], fields, near)
         info = photos.exif_info(p)
     except Exception:  # noqa: BLE001 - 読めない写真は、場所の分からない入っていない写真
         info = None
-    if info is not None and jpeg_in_fields(info.taken, [f for _, f in fields]):
-        return Item(rel, p, True)
+    if info is not None and jpegs_at(info.taken, [f for _, f in fields]):
+        # 同じ時刻の名の写真の中身が同じなら、上の same（畑の photos/ の全部と比べる）で入っている。
+        # ここに来るのは時刻だけが同じ物
+        return Item(rel, p, True, maybe=True)
     if info is None or not info.has_coord:
         return Item(rel, p, False)
     best: tuple[float, str] | None = None
@@ -306,15 +323,16 @@ def loose_items(groups: Iterable[Group]) -> list[Item]:
 
 
 def removable(groups: Iterable[Group]) -> list[Path]:
-    """消してよいフォルダー: 写真が全部畑に入り、下のファイルが全部その写真（ほかの物を巻き込まない）。
+    """消してよいフォルダー: 写真が全部、中身の同じ物が畑に在ると確かめた物で、下のファイルが全部その写真
+    （ほかの物を巻き込まない）。
 
-    根と、畑やほかの物を含むフォルダーは返さない。消すのは本人（アプリも Claude も消さない）。
+    根と、畑やほかの物、「たぶん入っている」写真を含むフォルダーは返さない。消すのは本人（アプリも Claude も消さない）。
     """
     groups = list(groups)
-    in_seed = {i.path for g in groups for i in g.items if i.in_seed}
+    in_seed = {i.path for g in groups for i in g.items if i.in_seed and not i.maybe}
     out = []
     for g in groups:
-        if g.folder == "." or not g.all_in:
+        if g.folder == "." or not g.all_in or g.maybe:
             continue
         try:
             files = list(walk_all(g.path))

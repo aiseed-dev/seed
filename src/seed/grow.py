@@ -31,7 +31,7 @@ MARK_KINDS = ("pool", "hole", "probe")
 WHEN_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 COORD_RE = re.compile(
     r"-?\d{1,3}\.\d{4,}"
-)  # 座標らしい数（小数 4 桁以上）。prompt に入っていれば prompt を落とす
+)  # 座標らしい数（小数 4 桁以上）。prompt に入っていれば prompt を、negative なら negative を落とす
 WIDTH, HEIGHT = 1280, 720
 DEPTH_MAX_CM = 50  # 断面の目盛の深さ
 SCENARIO = "scenario.json"
@@ -250,7 +250,11 @@ def _scene(item: dict, i: int, plan: R.Plan, skipped: list[Skipped], adjusted: l
         adjusted.append(Skipped(name, "prompt", s("grow_reason_prompt_coord", lg)))
         prompt = None
     scene.prompt = prompt
-    scene.negative = (_str(item.get("negative")) or None) if prompt else None
+    negative = (_str(item.get("negative")) or None) if prompt else None
+    if negative and COORD_RE.search(negative):  # negative も描く機械に送るので、同じ確かめ（検-051）
+        adjusted.append(Skipped(name, "negative", s("grow_reason_negative_coord", lg)))
+        negative = None
+    scene.negative = negative
     top = item.get("top") if isinstance(item.get("top"), dict) else {}
     for st in top.get("strips") or []:
         strip = _strip(st, name, lg, known, skipped)

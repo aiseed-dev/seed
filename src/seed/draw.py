@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from . import grow as G
 from .app.strings import s
@@ -47,6 +47,9 @@ STEPS, CFG, SAMPLER = 4, 1.0, "euler"
 RAW = "raw"
 TRANSPORT = None  # テストで httpx.MockTransport を差す
 SIZE_RE = re.compile(r"^(\d{2,4})[xX×](\d{2,4})$")
+# 描く機械の答え（JSON の中の b64 の PNG）を読む長さの上限。大きさの上限 4096x4096 の PNG は、縮まない絵でも
+# 約 50 MB、b64 で約 67 MB。既定の 1280x720 は 2 MB ほど。その上の切りの良い値
+MAX_ANSWER_BYTES = 128 * 1024 * 1024
 
 # 印の色（SVG の図と同じ赤）
 MARK_RED = (179, 38, 30)
@@ -207,11 +210,23 @@ def request(
         "output_format": "png",
         "n": "1",
     }
+    from .client import TooLarge, read_capped
+
     files = [("image[]", (name, blob, mime)) for name, blob, mime in refs]
     try:
-        r = client.post(f"{base}/v1/images/edits", data=data, files=files, timeout=timeout)
+        r = read_capped(
+            client,
+            "POST",
+            f"{base}/v1/images/edits",
+            MAX_ANSWER_BYTES,
+            data=data,
+            files=files,
+            timeout=timeout,
+        )
     except httpx.HTTPError as e:
         raise DrawError("draw_failed", str(e) or type(e).__name__) from e
+    except TooLarge as e:
+        raise DrawError("draw_failed", "the answer is too large") from e
     if r.status_code == 401:
         raise DrawError("draw_unauthorized", "HTTP 401")
     if r.status_code >= 400:
@@ -226,13 +241,23 @@ def request(
 # ---------------------------------------------------------------- 印を焼く
 
 
+def open_answer(raw: bytes) -> Image.Image:
+    """戻った絵を RGB で開く。photos._open と同じ守り（画素が多すぎる、読めない）で、読めなければ DrawError。"""
+    try:
+        with Image.open(io.BytesIO(raw)) as src:
+            return src.convert("RGB")
+    except Image.DecompressionBombError as e:
+        raise DrawError("draw_failed", "the answer has too many pixels") from e
+    except (UnidentifiedImageError, OSError, ValueError) as e:
+        raise DrawError("draw_failed", "the answer is not an image Pillow can read") from e
+
+
 def stamp(
     raw: bytes, scene: G.Scene, index: int, language: str, day: str, size: tuple[int, int], fonts
 ) -> Image.Image:
     """戻った絵を size に合わせ（違えば中央で切って縮める）、上の帯に印、時期、題、確からしさ、下の帯に何で描いたか。"""
     lg = language
-    with Image.open(io.BytesIO(raw)) as src:
-        img = src.convert("RGB")
+    img = open_answer(raw)
     if img.size != size:
         img = ImageOps.fit(img, size, Image.Resampling.LANCZOS)
     w, h = size
@@ -261,8 +286,12 @@ def stamp(
     cx = (left + right) / 2
     d.text((cx, 22 * k), f"{index:02d}  {scene.when}", font=f_when, fill=MUTED, anchor="mm")
     title = scene.title
-    while title and d.textlength(title, font=f_title) > right - left:
-        title = title[:-2] + "…"
+    if d.textlength(title, font=f_title) > right - left:
+        # 一字ずつ縮めて「…」を付ける。「…」も入らない幅なら題は入れない（必ず終わる）
+        base = title
+        while base and d.textlength(base + "…", font=f_title) > right - left:
+            base = base[:-1]
+        title = base + "…" if base else ""
     d.text((cx, 50 * k), title, font=f_title, fill=INK, anchor="mm")
     note = s("draw_footer", lg, model=MODEL, machine=MACHINE, day=day)
     d.text((w - 14 * k, h - foot / 2), note, font=fonts.get(max(9, int(14 * k))), fill=MUTED, anchor="rm")
@@ -359,10 +388,13 @@ def draw(
                 return report
             secs = time.monotonic() - t0
             name = png_name(i, sc)
+            try:
+                got = open_answer(raw).size  # 読めない絵は、描けなかった物として扱う
+            except DrawError as e:
+                report.error = e
+                return report
             raw_path = out / RAW / name
             raw_path.write_bytes(raw)
-            with Image.open(io.BytesIO(raw)) as im:
-                got = im.size
             stamp(raw, sc, i, lg, day, size, fonts).save(out / name, "PNG", optimize=True)
             item = Drawn(
                 i, sc, out / name, raw_path, [svg.name] + [_rel(p, root) for p in photos], secs, at, got

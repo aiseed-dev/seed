@@ -428,16 +428,16 @@ def _write_manual(site: Path, login: bool = False) -> None:
     page = manual_html(MANUAL, login)
     if page is None:
         return
-    (site / "manual.html").write_text(page, encoding="utf-8")
+    (site / "manual.html").write_text(page, encoding="utf-8", newline="\n")
     (site / "manual").mkdir(exist_ok=True)
-    (site / "manual" / "index.html").write_text(page, encoding="utf-8")
+    (site / "manual" / "index.html").write_text(page, encoding="utf-8", newline="\n")
 
 
 def _write_login(site: Path, ready: bool) -> None:
     page = login_html(ready)
-    (site / "login.html").write_text(page, encoding="utf-8")
+    (site / "login.html").write_text(page, encoding="utf-8", newline="\n")
     (site / "login").mkdir(exist_ok=True)
-    (site / "login" / "index.html").write_text(page, encoding="utf-8")
+    (site / "login" / "index.html").write_text(page, encoding="utf-8", newline="\n")
 
 
 def _copy_static(site: Path) -> None:
@@ -462,9 +462,12 @@ def write_site(settings: Settings) -> Path:
     idx = load_index(settings)
     claude, plantnet = ready(settings)
     login = settings.passkey_ready()
-    (site / "index.html").write_text(entry_html(idx, claude, plantnet, login), encoding="utf-8")
-    (site / "index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=1), encoding="utf-8")
-    (site / "robots.txt").write_text("User-agent: *\nAllow: /\n", encoding="utf-8")
+    # 書く文字のファイルは newline="\n"。Windows でも改行が \n のまま（検-044。publish.py と同じ）
+    (site / "index.html").write_text(entry_html(idx, claude, plantnet, login), encoding="utf-8", newline="\n")
+    (site / "index.json").write_text(
+        json.dumps(idx, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
+    )
+    (site / "robots.txt").write_text("User-agent: *\nAllow: /\n", encoding="utf-8", newline="\n")
     _copy_static(site)
     _write_manual(site, login)
     if settings.home is None:  # 家のサーバーにはパスキーの頁を置かない
@@ -478,7 +481,7 @@ def write_site(settings: Settings) -> Path:
         if not showable(pub):
             continue
         n = index.count_connections(settings.connections_dir, pub.id)
-        (site / "p" / f"{pub.id}.html").write_text(record_html(pub, n, login), encoding="utf-8")
+        (site / "p" / f"{pub.id}.html").write_text(record_html(pub, n, login), encoding="utf-8", newline="\n")
         shutil.copyfile(path, site / "public" / path.name)
         _copy_photos(settings.public_dir / "photos" / pub.id, site / "photos" / pub.id, pub.photo_names())
         keep.add(pub.id)

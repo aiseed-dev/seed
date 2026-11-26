@@ -161,9 +161,11 @@ def answered(obs: Observation, question_text: str) -> str | None:
 
 # ---------------------------------------------------------------- 草の名（Pl@ntNet の行から）
 
+# 候補の終わりは空白でない字の後だけ（(?<!\s)）、その後の空白は戻らない（\s*+）。長い空白で二乗に遅くならない（検-051）
 PLANT_RE = re.compile(
-    r"\APl@ntNet（(?P<name>[^）]+)）[:：]\s*(?P<cands>.+?)\s*(?:（モデルの読み|\(model reading).*\Z"
+    r"\APl@ntNet（(?P<name>[^）]+)）[:：]\s*(?P<cands>.+?)(?<!\s)\s*+(?:（モデルの読み|\(model reading).*\Z"
 )
+SCORE_TAIL_RE = re.compile(r"(?<!\s)\s++[0-9.]++\Z")  # 候補の終わりの確からしさ（同じく、空白の頭からだけ）
 
 
 @dataclass
@@ -184,7 +186,7 @@ def plant_name(line: Line) -> tuple[str, str] | None:
     if not m:
         return None
     first = re.split(r"、|, ", m.group("cands"))[0].strip()
-    name = re.sub(r"\s+[0-9.]+\Z", "", first).strip()
+    name = SCORE_TAIL_RE.sub("", first).strip()
     return (m.group("name"), name) if name else None
 
 

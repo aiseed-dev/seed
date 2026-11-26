@@ -38,6 +38,9 @@ DAILY = (
     *SOIL_M_DAILY,
 )
 TIMEZONE = "Asia/Tokyo"
+# 答えを読む長さの上限。過去データは一年で 50 KB ほど（日ごとに 18 の列）、時ごとの週の答えも数百 KB。
+# 十年分を一度に頼んでも 1 MB に届かない。その上の切りの良い値（検-051）
+MAX_ANSWER_BYTES = 8 * 1024 * 1024
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 ECMWF_URL = "https://api.open-meteo.com/v1/ecmwf"
 FORECAST_DAILY = (
@@ -56,6 +59,8 @@ EXTRA_DAILY = (
 )
 H_DATA = "Data"
 DAY_LINE_RE = re.compile(r"^- (?P<date>\d{4}-\d{2}-\d{2}): ")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")  # 日の形（fullmatch で見る）
+MONTH_RE = re.compile(r"\d{4}-\d{2}")  # 月の形（fullmatch で見る）
 COORD_RE = re.compile(r"(-?\d{1,3}(?:\.\d+)?)\s*[,、]\s*(-?\d{1,3}(?:\.\d+)?)")
 
 TEXTS = {
@@ -191,8 +196,23 @@ def _num(v) -> float | None:
     return None if v is None else float(v)
 
 
-def parse_daily(data: dict, source: str = "archive") -> list[Day]:
-    """Open-Meteo の daily を日ごとに。四つの基本の列が無ければ WeatherError、足した列は無くてもよい（None）。"""
+def as_date(v) -> dt.date | None:
+    """`YYYY-MM-DD` の全体（前後に余分の無い物）で、在る日なら date。ほかは None。"""
+    if not isinstance(v, str) or not DATE_RE.fullmatch(v):
+        return None
+    try:
+        return dt.date.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def parse_daily(
+    data: dict, source: str = "archive", start: dt.date | None = None, end: dt.date | None = None
+) -> list[Day]:
+    """Open-Meteo の daily を日ごとに。四つの基本の列が無ければ WeatherError、足した列は無くてもよい（None）。
+
+    日付の形でない日と、start〜end（渡した時）の外の日は捨てる。日付はファイルの名と行の頭になる（検-049）。
+    """
     try:
         daily = data["daily"]
         dates = daily["time"]
@@ -207,11 +227,14 @@ def parse_daily(data: dict, source: str = "archive") -> list[Day]:
         return c[i] if isinstance(c, list) and len(c) == len(dates) else None
 
     out = []
-    for i, date in enumerate(dates):
+    for i, raw_date in enumerate(dates):
+        date = as_date(raw_date)
+        if date is None or (start and date < start) or (end and date > end):
+            continue
         sun_s = cols["sunshine_duration"][i]
         out.append(
             Day(
-                str(date),
+                date.isoformat(),
                 _num(cols["temperature_2m_max"][i]),
                 _num(cols["temperature_2m_min"][i]),
                 _num(cols["precipitation_sum"][i]),
@@ -228,16 +251,29 @@ def parse_daily(data: dict, source: str = "archive") -> list[Day]:
     return out
 
 
+def capped_get(url: str, params: dict | None = None, timeout: float = 30.0, transport=None):
+    """httpx.get と同じ形で、本文を MAX_ANSWER_BYTES までしか読まない（超えれば client.TooLarge）。"""
+    import httpx
+
+    from .client import read_capped
+
+    with httpx.Client(transport=transport, timeout=timeout) as http:
+        return read_capped(http, "GET", url, MAX_ANSWER_BYTES, params=params)
+
+
 def _request(url: str, params: dict, transport=None, timeout: float = 30.0, get=None) -> dict:
     """一回の問い合わせ。get（差し替え用）か httpx。失敗は WeatherError。"""
     import httpx
+
+    from .client import TooLarge
 
     try:
         if get is not None:
             r = get(url, params=params, timeout=timeout)
         else:
-            with httpx.Client(transport=transport, timeout=timeout) as http:
-                r = http.get(url, params=params)
+            r = capped_get(url, params=params, timeout=timeout, transport=transport)
+    except TooLarge:
+        raise WeatherError("weather_bad_answer", "too large") from None
     except httpx.HTTPError as e:
         raise WeatherError("weather_unreachable", type(e).__name__) from None
     if r.status_code != 200:
@@ -275,7 +311,7 @@ def fetch(
 ) -> list[Day]:
     """Open-Meteo の過去データを取る。座標はここで 2 桁に丸める。失敗は WeatherError。"""
     params = {**_params(lat, lon), "start_date": start.isoformat(), "end_date": end.isoformat()}
-    return parse_daily(_request(ARCHIVE_URL, params, transport, timeout, get))
+    return parse_daily(_request(ARCHIVE_URL, params, transport, timeout, get), start=start, end=end)
 
 
 def fetch_recent(lat: float, lon: float, get=None, days: int = 7, timeout: float = 30.0) -> list[Day]:
@@ -471,8 +507,6 @@ def fetch_surface(
 ) -> tuple[str, float] | None:
     """ECMWF の地表面温度（今以前で一番新しい時, ℃）。どんな失敗でも None（投げない）。"""
     try:
-        import httpx
-
         lat, lon = rounded(lat, lon)
         params = {
             "latitude": f"{lat:.2f}",
@@ -481,7 +515,7 @@ def fetch_surface(
             "timezone": TIMEZONE,
             "forecast_days": 1,
         }
-        r = (get or httpx.get)(ECMWF_URL, params=params, timeout=10.0)
+        r = (get or capped_get)(ECMWF_URL, params=params, timeout=10.0)
         if r.status_code != 200:
             return None
         hourly = r.json()["hourly"]
@@ -514,7 +548,7 @@ def fetch_week(
 def _week(
     lat: float, lon: float, days: int = 7, get=None
 ) -> tuple[list[Forecast], Soil | None, dict[str, list[Hour]]]:
-    """Open-Meteo の予報と今の土の値を取る。座標は 2 桁に丸める。get は差し替え用（既定は httpx.get）。失敗は WeatherError。"""
+    """Open-Meteo の予報と今の土の値を取る。座標は 2 桁に丸める。get は差し替え用（既定は capped_get）。失敗は WeatherError。"""
     import httpx
 
     lat, lon = rounded(lat, lon)
@@ -527,9 +561,13 @@ def _week(
         "forecast_days": days,
         "timezone": TIMEZONE,
     }
-    get = get or httpx.get
+    from .client import TooLarge
+
+    get = get or capped_get
     try:
         r = get(FORECAST_URL, params=params, timeout=10.0)
+    except TooLarge:
+        raise WeatherError("weather_bad_answer", "too large") from None
     except httpx.HTTPError as e:
         raise WeatherError("weather_unreachable", type(e).__name__) from None
     if r.status_code != 200:
@@ -609,16 +647,19 @@ def weather_word(code: int, language: str) -> str:
 
 
 def month_path(root: Path, month: str) -> Path:
+    """weather/<YYYY-MM>.md。月の形（`YYYY-MM` の全体）でなければ WeatherError（畑の外を指させない）。"""
+    if not isinstance(month, str) or not MONTH_RE.fullmatch(month):
+        raise WeatherError("field_bad_date", str(month)[:20])
     return Path(root) / "weather" / f"{month}.md"
 
 
 def write_days(root: Path, days: list[Day], language: str, checked: str | None = None) -> list[Path]:
-    """月ごとのファイルに足す。同じ日は置き換え、日の順に並べる。ほかの行と見出しは残す。"""
+    """月ごとのファイルに足す。同じ日は置き換え、日の順に並べる。ほかの行と見出しは残す。日の形でない日は書かない。"""
     checked = checked or dt.date.today().isoformat()
     t = TEXTS.get(language, TEXTS["en"])
     by_month: dict[str, list[Day]] = {}
     for d in days:
-        if not d.empty:
+        if not d.empty and as_date(d.date):  # 日の形の行だけ
             by_month.setdefault(d.date[:7], []).append(d)
     written = []
     for month, new in sorted(by_month.items()):

@@ -282,12 +282,14 @@ def _payload(data: dict) -> dict | None:
 
 
 def _lines_from(data: dict) -> list[Line]:
+    """答えの行。文は clean_text を通す（写真の中の文字で答えを曲げられても、改行と判定の矢印で、本人の判定や
+    本人の言葉の行を作らせない。検-047）。"""
     payload = _payload(data)
     items = (payload or {}).get("lines") if isinstance(payload, dict) else None
     out: list[Line] = []
     for it in items or []:
         try:
-            out.append(Line(str(it["key"]), str(it["text"]).strip(), float(it["confidence"])))
+            out.append(Line(str(it["key"]), P.clean_text(str(it["text"])), float(it["confidence"])))
         except (KeyError, TypeError, ValueError):
             continue
     return out
@@ -920,14 +922,18 @@ def talk_env(folder: Folder) -> dict[str, str]:
     SEED_TALK_SERVER に始めた時のサーバー、SEED_TALK_DRAW に描く機械を渡す。cli の送る命令は、送り先がこれと
     違えば送らない（検-022。話すの Claude Code が --server-url、grow --draw --server や seed.toml の書き換えで、
     token、招待コード、描く機械の token をよその先へ送れないように）。
+    SEED_TALK_ROOT に始めた時の根（プロジェクトのフォルダーを解いた道）を渡す。cli は、--folder、観察の道、
+    grow --render の道がこの外を指す物と、プロジェクトの一覧に届く seed field add / use を断る（検-055）。
     """
     import sys
 
-    from .settings import ENV_TALK_DRAW, ENV_TALK_SERVER
+    from .settings import ENV_TALK_DRAW, ENV_TALK_ROOT, ENV_TALK_SERVER
 
     env = dict(os.environ)
     env["SEED_FOLDER"] = str(folder.root)
     env[ENV_TALK_SERVER], env[ENV_TALK_DRAW] = talk_servers(folder)
+    project = folder.project if folder.project is not None else folder.root
+    env[ENV_TALK_ROOT] = str(Path(project).expanduser().resolve())
     bindir = str(Path(sys.executable).parent)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     return env

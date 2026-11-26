@@ -178,15 +178,17 @@ done
 sec caddy
 # 入口の名は中括弧の外（深さ 0）で、名の形の語だけ。深さ 0 で { を開く行は、名が形に合わなくても
 # 入口の区切りを出す（名は ? に伏せる）。basic_auth の中は読まない。import は snippet の名だけ。値の形の物は出さない
+# 深さ 0 で { を開かない命令の行（一番上の import、中括弧の無い短い書き方）は、入口の名と読まず、入口の中と同じに出す
 if [ -r /etc/caddy/Caddyfile ]; then
   awk '
     function n(s, re,   t) { t = s; return gsub(re, "", t) }
+    BEGIN { dir = "^(abort|acme_server|basic_auth|basicauth|bind|encode|error|file_server|forward_auth|fs|handle|handle_errors|handle_path|header|import|intercept|invoke|log|log_append|log_name|log_skip|map|method|metrics|php_fastcgi|push|redir|request_body|request_header|respond|reverse_proxy|rewrite|root|route|skip_log|templates|tls|tracing|try_files|uri|vars)$" }
     /^[[:space:]]*(#|$)/ { next }
     { top = depth; o = n($0, "[{]"); c = n($0, "[}]"); depth += o - c; if (depth < 0) depth = 0 }
     hide && top >= hide { next }
     { hide = 0 }
     $1 == "basic_auth" || $1 == "basicauth" { print "  " $1; if (o > c) hide = top + 1; next }
-    top == 0 && $1 !~ /^[}]/ {
+    top == 0 && $1 !~ /^[}]/ && !(o <= c && $1 ~ dir) {
       s = $0; sub(/[[:space:]]*[{][[:space:]]*$/, "", s); ok = 1; k = split(s, w, /[[:space:]]+/)
       for (i = 1; i <= k; i++) if (w[i] != "" && w[i] !~ /^([(][A-Za-z0-9_.-]+[)]|[][A-Za-z0-9.*:_\/-]+,?)$/) ok = 0
       if (o > c) {
