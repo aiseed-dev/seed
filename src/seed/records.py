@@ -1241,7 +1241,7 @@ class Public:
         flat = unicodedata.normalize("NFKC", text)
         if PERSONAL_RE.search(flat):
             bad.append("電話、メール、郵便番号の形の文がある")
-        if fine_coords(flat) or DMS_RE.search(flat):
+        if fine_coords(flat) or fine_coord_words(flat) or DMS_RE.search(flat):
             bad.append("細かい座標の形の文がある（座標は前書きの coord に、小数 2 桁まで）")
         return bad
 
@@ -1323,12 +1323,41 @@ FINE_COORD_RE = re.compile(
 )
 
 
-# 度・分・秒の書き方（北緯34度04分12.4秒、34°04'12.4"、34°04′12″）。秒まで在れば約 30 m で、小数 3 桁より細かい。
-# 分までの物（34度04分、約 2 km）は通す。NFKC で揃えた文に使う（″ は ′′ に、全角の数字は半角になる）。
-# 量の指定は戻らない形（\s*+、\d++）。長い数字の並びで二乗に遅くならない
+# 度・分・秒の書き方（北緯34度04分12.4秒、34°04'12.4"、34°04′12″、34º04'12.4"、34d04m12.4s、N 34 04 12.4）。
+# 秒まで在れば約 30 m で、小数 3 桁より細かい。分に小数 2 桁以上の物（34度4.207分、34°4.207′）も約 20 m。
+# 分までの物（34度04分、約 2 km）と、分の小数 1 桁（34度4.2分、約 200 m）は通す。NFKC で揃えた文に使う
+# （″ は ′′ に、º は o に、全角の数字は半角になる）。量の指定は戻らない形（\s*+、\d++）。長い数字の並びで二乗に遅くならない
+_DEG = r"(?:\s*+(?:度|°)|[od])"
+_MIN = r"(?:\s*+(?:分|['′’])|m)"
+_SEC = r"(?:\s*+(?:秒|[\"″”]|′′|''|’’)|s(?![A-Za-z]))"
 DMS_RE = re.compile(
-    r"(?<!\d)\d{1,3}\s*+(?:度|°)\s*+\d{1,2}\s*+(?:分|['′’])\s*+\d{1,2}(?:\.\d++)?\s*+(?:秒|[\"″”]|′′|''|’’)"
+    rf"(?<!\d)\d{{1,3}}{_DEG}\s*+\d{{1,2}}{_MIN}\s*+\d{{1,2}}(?:\.\d++)?{_SEC}"
+    rf"|(?<!\d)\d{{1,3}}{_DEG}\s*+\d{{1,2}}\.\d{{2,}}+{_MIN}"
+    r"|(?<![A-Za-z])[NSEW]\s*+\d{1,3}\s++[0-5]?\d\s++[0-5]?\d(?:\.\d++)?(?![\d.])"
 )
+
+# 一つだけの小数 3 桁以上の数でも、座標の言葉がすぐ傍に在れば座標と読む（北緯34.07012度、緯度は34.07012で、
+# N34.07012、34.07012N、lat 34.0701）。対の形（FINE_COORD_RE）と同じ 3 桁（約 100 m）。言葉の無い数（収量は
+# 12.3456 kg、pH 6.123）は通す。N・S・E・W は大文字だけで、前後に英字が無い時だけ。傍は 12 字まで（戻りは字数で限る）
+_COORD_WORD = (
+    r"(?:緯度|経度|北緯|南緯|東経|西経|(?<![A-Za-z])(?i:latitude|longitude|lat|lon|lng)(?![A-Za-z]))"
+)
+_FINE_NUM = r"[-+]?\d{1,3}\.\d{3,}+"
+FINE_ONE_RE = re.compile(
+    rf"{_COORD_WORD}[^\d\n]{{0,12}}?(?<![\d.])(?P<a>{_FINE_NUM})(?![\d.])"
+    rf"|(?<![A-Za-z])[NSEW]\s?(?P<b>{_FINE_NUM})(?![\d.])"
+    rf"|(?<![\d.])(?P<c>{_FINE_NUM})(?![\d.])"
+    rf"(?:\s?(?:度|°|o(?![A-Za-z])|[NSEW](?![A-Za-z]))|[^\d\n]{{0,12}}?{_COORD_WORD})"
+)
+
+
+def fine_coord_words(text: str) -> list[str]:
+    """座標の言葉の傍の、小数 3 桁以上の数（±180 の中の物だけ）。NFKC で揃えた文に使う（検-062 の 9）。"""
+    out = []
+    for m in FINE_ONE_RE.finditer(text):
+        if abs(float(m.group("a") or m.group("b") or m.group("c"))) <= 180:
+            out.append(m.group(0))
+    return out
 
 
 def fine_coords(text: str) -> list[str]:

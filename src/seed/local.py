@@ -402,8 +402,13 @@ def reach_dirs(cwd: Path) -> list[str]:
     if lexical != real:
         out.append(lexical)
     shots = os.path.realpath(os.path.join(lexical, "photos"))
-    if os.path.isdir(shots) and os.path.commonpath([real, shots]) != real:
-        out.append(shots)
+    if os.path.isdir(shots):
+        try:
+            inside = os.path.commonpath([real, shots]) == real
+        except ValueError:
+            inside = False  # Windows で別の盤（C: と D:）。写真はフォルダーの外
+        if not inside:
+            out.append(shots)
     return out
 
 

@@ -81,24 +81,50 @@ class TooLarge(Exception):
 
 
 BODY_WAIT = 20.0  # 本文の次の塊を待つ秒。来なければ 408 で答えて終える（検-065）
+# 本文の全部を受ける秒は、大きさを BODY_RATE_MIN で送る時間（下限 BODY_TOTAL_MIN）。少しずつ送り続けて口を
+# 何時間も塞ぐ相手を切る。遅いスマートフォンの回線（64 KB/秒）でも一番大きい本文を送り切れる長さにする（検-065）
+BODY_TOTAL_MIN = 20.0
+BODY_RATE_MIN = 64 * 1024
 SLOW = "本文が途中で止まりました。もう一度送ってください。"
 
 
+def body_total(size: int) -> float:
+    """size バイトの本文の全部を受ける秒。数 KB の口は 20 秒、話す（約 23 MB）は約 6 分。"""
+    return max(BODY_TOTAL_MIN, size / BODY_RATE_MIN)
+
+
+def _declared(request: Request) -> int | None:
+    """Content-Length の値。無い・数でなければ None。"""
+    try:
+        n = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
 class SlowBody(Exception):
-    """本文の次の塊が BODY_WAIT 秒来なかった。create_app の扱いが 408 で答える。"""
+    """本文の次の塊が BODY_WAIT 秒来なかったか、全部が body_total 秒で来なかった。create_app の扱いが 408 で答える。"""
 
 
 async def _next(it: AsyncIterator[bytes]) -> bytes:
     return await it.__anext__()
 
 
-async def _counted(stream: AsyncIterator[bytes], limit: int) -> AsyncIterator[bytes]:
-    """本文を数えながら渡す。limit を超えれば TooLarge、次の塊が BODY_WAIT 秒来なければ SlowBody。"""
+async def _counted(stream: AsyncIterator[bytes], limit: int, size: int | None = None) -> AsyncIterator[bytes]:
+    """本文を数えながら渡す。limit を超えれば TooLarge、次の塊が BODY_WAIT 秒来なければ SlowBody。
+
+    全部を受ける時間は body_total（size は Content-Length。無ければ limit の大きさで数える）。
+    """
     n = 0
     it = aiter(stream)
+    loop = asyncio.get_running_loop()
+    end = loop.time() + body_total(min(size, limit) if size else limit)
     while True:
+        left = end - loop.time()
+        if left <= 0:
+            raise SlowBody
         try:
-            chunk = await asyncio.wait_for(_next(it), BODY_WAIT)
+            chunk = await asyncio.wait_for(_next(it), min(BODY_WAIT, left))
         except StopAsyncIteration:
             return
         except TimeoutError:
@@ -188,7 +214,7 @@ async def _sha_of(request: Request) -> str | None:
     """載せるの本文の sha256（小文字の 16 進 64 字）。無い・形が違う・大きすぎれば None。"""
     raw = bytearray()
     try:
-        async for chunk in _counted(request.stream(), SHA_BODY_MAX):
+        async for chunk in _counted(request.stream(), SHA_BODY_MAX, _declared(request)):
             raw += chunk
         data = json.loads(bytes(raw))
     except (TooLarge, ValueError):
@@ -248,7 +274,8 @@ class BodyLimit:
     """表（BODY_LIMITS）の口の本文を、上限まで受けてから渡す（検-058、検-065）。NoSniff と同じ ASGI のままの層。
 
     Content-Length が上限を超える物は読まずに 413。無い・偽る物は、受けながら数えて超えた所で 413（_counted と同じ答え）。
-    次の塊が BODY_WAIT 秒来なければ 408。上限は数 KB なので、受けた物はメモリに置いて、一つの塊でアプリに渡す。
+    次の塊が BODY_WAIT 秒、全部が body_total 秒（数 KB なので 20 秒）で来なければ 408。上限は数 KB なので、
+    受けた物はメモリに置いて、一つの塊でアプリに渡す。
     FastAPI は本文を読む所の誤りを 400 に変えるので、受けるのを層の中で済ませる。
     """
 
@@ -268,9 +295,14 @@ class BodyLimit:
             return
         chunks: list[bytes] = []
         n = 0
+        loop = asyncio.get_running_loop()
+        end = loop.time() + body_total(limit)
         while True:
+            left = end - loop.time()
             try:
-                message = await asyncio.wait_for(receive(), BODY_WAIT)
+                if left <= 0:
+                    raise TimeoutError
+                message = await asyncio.wait_for(receive(), min(BODY_WAIT, left))
             except TimeoutError:
                 await _error(408, "timeout", detail=[SLOW])(scope, receive, send)
                 return
@@ -463,7 +495,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return None, _error(400, "multipart_required")
         parser = MemoryMultiPartParser(
             request.headers,
-            _counted(request.stream(), body_max),
+            _counted(request.stream(), body_max, _declared(request)),
             max_files=PHOTOS_MAX + 1,
             max_fields=10,
             max_part_size=FIELD_MAX,
@@ -676,7 +708,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             head = b""
             with tmp.open("wb") as f:
-                async for chunk in _counted(request.stream(), H.VIDEO_MAX):
+                async for chunk in _counted(request.stream(), H.VIDEO_MAX, _declared(request)):
                     if len(head) < 12:
                         head += chunk[: 12 - len(head)]
                     await run_in_threadpool(f.write, chunk)
@@ -741,7 +773,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _error(413, "too_large", detail=["やり取りが大きすぎる"])
         raw = bytearray()
         try:
-            async for chunk in _counted(request.stream(), TALK_BODY_MAX):
+            async for chunk in _counted(request.stream(), TALK_BODY_MAX, _declared(request)):
                 raw += chunk
         except TooLarge:
             return _error(413, "too_large", detail=["やり取りが大きすぎる"])
@@ -886,7 +918,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _error(413, "too_large")
         raw = bytearray()
         try:
-            async for chunk in _counted(request.stream(), LOOKUP_BODY_MAX):
+            async for chunk in _counted(request.stream(), LOOKUP_BODY_MAX, _declared(request)):
                 raw += chunk
         except TooLarge:
             return _error(413, "too_large")
@@ -912,7 +944,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _error(413, "too_large", detail=["公開の要求が大きすぎる"])
         raw = bytearray()
         try:
-            async for chunk in _counted(request.stream(), PUBLISH_BODY_MAX):
+            async for chunk in _counted(request.stream(), PUBLISH_BODY_MAX, _declared(request)):
                 raw += chunk
         except TooLarge:
             return _error(413, "too_large", detail=["公開の要求が大きすぎる"])

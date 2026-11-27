@@ -104,7 +104,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
 
     async def body(request: Request) -> dict | None:
         try:
-            raw = b"".join([c async for c in M._counted(request.stream(), BODY_MAX)])
+            raw = b"".join([c async for c in M._counted(request.stream(), BODY_MAX, M._declared(request))])
             data = json.loads(raw or b"{}")
         except (M.TooLarge, ValueError):
             return None
