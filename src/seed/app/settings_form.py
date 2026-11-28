@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import flet as ft
 
 from seed import client, local
-from seed.app import capture, pc_rows, theme
+from seed.app import capture, hold_link, pc_rows, theme
 from seed.app.strings import error_text
 
 if TYPE_CHECKING:
@@ -52,8 +52,15 @@ def claim_pickup(app: App, url: str, code: str) -> tuple[str, dict | Exception |
 
     ("ok", 答え) / ("keep", None)＝サーバーにパスキーが無いので、打った値を今まで通り招待コードにする /
     ("error", 例外)＝何も保存しない。
+    預かり（/health の hold。設計書 §5.27 の 13）には、入り始めた時の乱数を添えて替える（hold_link.claim）。
     """
     server = url.strip().rstrip("/") or app.settings.server
+    # 預かりと覚えている間は、公開の seed の受け取りの口へ 8 桁を送らない（届かない間も。検-110）
+    if hold_link.remembered(app, server):
+        return hold_link.claim(app, server, code)
+    if client.is_hold(server):
+        hold_link.remember(app, server)
+        return hold_link.claim(app, server, code)
     try:
         with client.Client(server, "", app.lang) as c:
             return "ok", c.claim(code)
@@ -75,6 +82,8 @@ def apply(app: App, url: str, invite: str, key: str, read: str | None) -> None:
     if url and url != s.server_url:
         s.server_url = url
         client.forget_home(url)
+        s.invite = ""  # 前のサーバーの token を新しい相手へ送らない（検-093）。同じ保存で打った物は下で入る
+        hold_link.forget_other(app)  # 前の URL の「預かり」の覚えを消す（検-110）
     if invite.strip():
         s.invite = "".join(invite.split())
     if key.strip():
@@ -168,6 +177,10 @@ def open_form(app: App) -> None:
         close()
         app.toast(pickup_line(app, got) if kind == "ok" else t("form_saved"))
         app.refresh()
+        if kind == "ok" and hold_link.on_hold(
+            app
+        ):  # 入り直しが通った: 残っている写真を一度送り直す（検-110）
+            app.page.run_task(hold_link.resend, app)
 
     def save(e) -> None:
         bad = check(url.value or "", invite.value or "", key.value or "")
@@ -182,11 +195,15 @@ def open_form(app: App) -> None:
             app.page.update()
             app.page.run_task(save_claim, typed, url_v, key_v, read_v)
             return
+        new_url = (url.value or "").strip().rstrip("/")
+        changed = bool(new_url) and new_url != s.server_url
         apply(app, url.value or "", invite.value or "", key.value or "", read.value)
         invite.value = key.value = ""  # 値を部品に残さない
         close()
         app.toast(t("form_saved"))
         app.refresh()
+        if changed:  # 新しいサーバーが預かりなら、入る頁を開く（設計書 §5.27 の 13）
+            app.page.run_task(hold_link.server_changed, app)
 
     remover = (
         ft.Container()
@@ -219,6 +236,15 @@ def open_form(app: App) -> None:
         ft.FilledTonalButton(t("set_find_home"), icon=ft.Icons.WIFI_FIND, on_click=find),
         url,
         invite,
+        *(
+            [
+                ft.TextButton(
+                    t("hold_login_button"), on_click=lambda e: app.page.run_task(hold_link.open_login, app)
+                )
+            ]
+            if hold_link.on_hold(app)
+            else []
+        ),
         theme.muted(t("form_pc_note")),
         theme.subheading(t("form_read")),
         read,

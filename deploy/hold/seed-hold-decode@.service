@@ -1,0 +1,106 @@
+# 写真と動画を解く過程（設計書 §5.27 の 22）。seed-hold-decode.socket が繋ぎごとに一つ起こす。見本。
+# 置く人: 作者（root の作業）。置き場: 預かりの機械の /etc/systemd/system/seed-hold-decode@.service
+# これだけを enable しない（socket が起こす）。
+#
+# 標準入力と標準出力が繋ぎ。一つの仕事を読み、答えを書いて終わる（python -I -m seed.hold.decode）。
+# 利用者も別（DynamicUser）、網無し、預かりの置き場が見えない、書ける置き場無し。
+# 壊されても、届くのは送った本人の写真だけ。
+#
+# 同じ時に動く解く過程どうし（socket の MaxConnections=8 まで）を分ける（検-097 の 1）:
+#   DynamicUser の利用者の名は、User= が無ければ単位の名から作る（systemd.exec の DynamicUser=）。
+#   systemd のコード（src/core/unit.c の user_from_unit_name）は、名の @ より前（seed-hold-decode）を使うので、
+#   同じ時に動く過程は、みな同じ UID になる。同じ UID の過程は、何もしなければ互いのメモリを読める
+#   （/proc/<番号>/mem、process_vm_readv）。細工した一枚で壊された過程が、同じ時に解いているほかの人の
+#   写真を読み、自分の答えに混ぜて返せる。
+#   PrivateUsers=yes: 過程ごとに新しい利用者の世界（user namespace）を作り、自分の利用者と root だけを写す
+#   （systemd.exec の PrivateUsers=）。過程は機械の側の世界で力（capability）を持たない。
+#   11-28 に、この PC（kernel.yama.ptrace_scope=0）の systemd --user で、PrivateUsers=yes の過程から、
+#   同じ利用者のほかの過程の /proc/<番号>/mem が開けない事（Permission denied）、PrivateUsers 無しなら開ける事を見た。
+#   機械の側の systemd（root）での試しは、置く時に: 解く過程を二つ同時に起こし、片方からもう片方の
+#   /proc/<番号>/mem が開けない事。halo の kernel.yama.ptrace_scope も 1 以上にしておく（重ねの守り）。
+#   呼び出しの組からも、ほかの過程のメモリを読み書きする二つを外す（@system-service は @ipc を通して含む。
+#   `systemd-analyze syscall-filter @ipc` で見た）。後の行の ~ は、前の行の組から外す（systemd.exec の SystemCallFilter=）。
+# 文書: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
+#      （DynamicUser=、PrivateUsers=、ProtectProc=、SystemCallFilter=、MemoryDenyWriteExecute=、TemporaryFileSystem=）
+#      https://raw.githubusercontent.com/systemd/systemd/main/src/core/unit.c （user_from_unit_name）
+[Unit]
+Description=seed hold photo decoder (one job, one process)
+
+[Service]
+ExecStart=/opt/seed-hold/.venv/bin/python -I -m seed.hold.decode
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# 使い捨ての利用者。ProtectSystem=strict、PrivateTmp、RemoveIPC、NoNewPrivileges も付く
+DynamicUser=yes
+PrivateUsers=yes
+# 自分だけの過程の番号の世界（systemd 257 から）。ほかの解く過程は番号も /proc も見えず、信号も送れない。
+# 繋ぎ一つに過程一つで短く終わる形なので、過程が番号の 1 になっても困らない。
+# 11-28 に systemd --user で、この単位の絞りの全部と一緒に付けて JPEG と HEIC を解けた事、止まる過程が
+# RuntimeMaxSec（試しは 3 秒）で止められ、残らない事を見た
+PrivatePIDs=yes
+# 網無し（自分だけの空の網。繋ぎの socket は systemd が渡すので使える）
+PrivateNetwork=yes
+# 新しい socket を一つも作れない。RestrictAddressFamilies は socket(2) だけを絞り、socket の単位から渡された
+# 繋ぎは絞らない（systemd.exec の RestrictAddressFamilies=）。解く過程が使うのは渡された繋ぎだけ。
+# 11-28 に systemd --user で、よく使う族を全部断った形（none は systemd-run の一時の単位では渡せないので、
+# ~AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET …）で JPEG と HEIC を解けた事、AF_UNIX の socket が作れない
+# （errno 97）事を見た。単位のファイルの none は systemd-analyze verify が受けた
+RestrictAddressFamilies=none
+# 見せる物を数え上げる（検-097 の 5、検-107 の 6）。根を空の読むだけの tmpfs にし、Python と venv と部品の
+# 在る所だけを読むだけで重ねる。預かりの置き場、/etc（設定と鍵）、/run（D-Bus など誰でも繋げる socket、
+# seed hold の socket）、/home、/mnt、/var は、どれも在る事も見えない。
+# 道は Debian 13 の python3.13 の物。venv の python は /usr/bin/python3 → python3.13 を指す。
+# 部品の .so は venv の中（Pillow と pillow-heif の wheel が自分の libheif・libde265 などを持つ）と
+# /usr/lib/x86_64-linux-gnu（libc、libm、libz、libexpat。lib-dynload の拡張が使う物も）。
+# 11-28 に systemd --user で、同じ形（venv の道だけ替えて）で 1200 万画素の JPEG と HEIC を解けた事を見た。
+# 版や道が違って起きない時は、journal の「No such file or directory」の道を足す
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/opt/seed-hold
+BindReadOnlyPaths=/usr/bin/python3.13 /usr/bin/python3.13:/usr/bin/python3
+BindReadOnlyPaths=/usr/lib/python3.13 /usr/lib/x86_64-linux-gnu
+BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2:/lib64/ld-linux-x86-64.so.2
+WorkingDirectory=/
+PrivateDevices=yes
+# ほかの利用者の過程を /proc から隠す（同じ UID の過程は隠さないので、上の PrivateUsers と組で）
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# 書けて動かせるメモリを作らせない。Pillow、pillow-heif（libheif と libde265）は JIT を使わないので動く
+# （11-28 に、この PC の systemd --user で、この行と下の呼び出しの組・PrivateUsers を付けて、1200 万画素の
+# JPEG と HEIC を解けた事、書けて動かせる mmap が Permission denied になる事を見た）。
+# 効かない所: 部品が替わって JIT や動的な trampoline を使う様になると、解く所で落ちる（答えは broken になる）。
+# その時は、この行を外す前に、どの部品かを journal で見る
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~process_vm_readv process_vm_writev
+# 残りの絞り（検-097 の 7）。setrlimit の呼び出しは @resources に在るが、glibc は prlimit64 で掛けるので、
+# decode.py の上限は掛かる（11-28 に systemd --user で、この塊の全部を付けて JPEG と HEIC を解けた事を見た）。
+# ProtectHome は書かない（根を tmpfs にしたので /home は元から見えない）
+SystemCallFilter=~@privileged @resources
+# 解く過程は SystemCallErrorNumber を書かず、組に無い呼び出しで過程ごと殺す（既定）。解く過程は台帳を書かず、
+# 正しく解く時に組の外の呼び出しを使わない（上の試しで見た）。組の外を呼ぶのは壊された時なので、断って
+# 続けさせるより止める。呼ぶ側には答えが届かず broken になる
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+ProcSubset=pid
+IPAddressDeny=any
+UMask=0077
+# 書ける置き場無し（根は読むだけの tmpfs、ReadWritePaths を書かない。コードの中でも普通のファイルに書けない）
+# 資源の上限。コードの中でも RLIMIT_AS 1 GiB、RLIMIT_CPU 20 秒（上限の上限 21 秒）を掛ける
+# （decode.py の MEMORY_MAX、CPU_SECONDS）。LimitCPU は 20:21 にする。上限の上限を 20 にすると、コードが
+# 21 に掛け直せずに起きる所で落ちる（11-28 に systemd --user の LimitCPU=20 で見た。ValueError）
+MemoryMax=1G
+MemorySwapMax=0
+CPUQuota=100%
+LimitCPU=20:21
+TasksMax=64
+# 止まった過程を残さない。呼ぶ側（seed hold）は 30 秒で諦める
+RuntimeMaxSec=60

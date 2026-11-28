@@ -290,7 +290,9 @@ def send_video_home(app: App, path: Path) -> str:
     """動画と、同じ名の .json（撮った時と所）を家のサーバーへ。送れたら .json に sent（PC の上の置き場）を書く。"""
     where = _side(path)
     with app.client() as c:
-        got = c.video(path, {k: v for k, v in where.items() if k != "sent"}, field=app.field_name or None)
+        got = c.video(
+            path, {k: v for k, v in where.items() if k not in ("sent", "tries")}, field=app.field_name or None
+        )
     where["sent"] = got or True
     path.with_suffix(".json").write_text(json.dumps(where, ensure_ascii=False, indent=1), encoding="utf-8")
     return got
@@ -304,11 +306,26 @@ def accuracy_text(app: App, pos: dict | None) -> str:
     return app.t("capture_position_ok", m=round(acc)) if acc is not None else app.t("capture_position_plain")
 
 
+KEEP_VIDEO_STATUS = (401, 403, 404, 408, 409, 422, 429)  # 断ったのではない（印を付けずに次に送る）
+VIDEO_TRIES = 3  # 422 を続けて受けた回数の上限。超えたら断った印（検-092 の 3）
+
+
+def count_try(path: Path) -> int:
+    """422 で断られた回数を .json の tries に一つ足し、その数を返す。"""
+    where = _side(path)
+    n = (where["tries"] if isinstance(where.get("tries"), int) else 0) + 1
+    where["tries"] = n
+    path.with_suffix(".json").write_text(json.dumps(where, ensure_ascii=False, indent=1), encoding="utf-8")
+    return n
+
+
 async def send_pending_videos(app: App) -> None:
     """家のサーバー（seed home）に繋いでいれば、まだ送っていない動画を古い順に PC へ送り、結果を一行で見せる。
 
     カメラを出た時に呼ぶ。畑で網が無くて送れなかった物も、次に繋がった時にここで送る。
+    預かり（設計書 §5.27 の 27）へも同じ流れで送る（client.video が塊で送る）。一言は預かりの言い方の鍵で。
     """
+    from seed import client
     from seed.app.talk import home_server
     from seed.client import ClientError
 
@@ -318,29 +335,55 @@ async def send_pending_videos(app: App) -> None:
     sent: list[str] = []
     refused: list[str] = []
     pending: list[Path] = []
+    hold = False
+    used = ""
     try:
         pending = await asyncio.to_thread(unsent_videos, app.folder.root)
         if not pending or not await home_server(app):
             return
+        # 設定を持たない小さな app（今のテストの偽物）は、家のサーバーとして扱う
+        settings = getattr(app, "settings", None)
+        hold = settings is not None and client.known_hold(settings.server)
+        used = settings.invite if settings is not None else ""  # 送るのに使う token（401 の時に見る）
         for path in pending:
             try:
                 sent.append(await asyncio.to_thread(send_video_home, app, path))
             except ClientError as ex:
+                if ex.status == 422 and await asyncio.to_thread(count_try, path) >= VIDEO_TRIES:
+                    await asyncio.to_thread(mark_refused, path, ex.word)  # 送り直しても通らなかった
+                    refused.append(path.name)
+                    continue
                 # 404 は動画を受ける口の無い古い seed home、429 は招待コードの誤りが続いて門がしばらく止めている時。
-                # どちらも動画を断ったのではないので、印を付けずにここで止め、次にまた送る
-                if ex.status is not None and 400 <= ex.status < 500 and ex.status not in (401, 403, 404, 429):
+                # 408（遅い）、409（同じ物を受けている途中）、422（形の誤り。送り直しで通る事がある）も同じ（検-092）。
+                # どれも動画を断ったのではないので、印を付けずにここで止め、次にまた送る
+                if ex.status is not None and 400 <= ex.status < 500 and ex.status not in KEEP_VIDEO_STATUS:
                     await asyncio.to_thread(mark_refused, path, ex.word)  # 大きすぎる等。次からは送らない
                     refused.append(path.name)
                     continue
                 raise
         if sent:
-            app.toast(app.t("capture_video_sent", n=len(sent), path=sent[-1]))
+            if hold:
+                app.toast(app.t("hold_video_sent", n=len(sent)))
+            else:
+                app.toast(app.t("capture_video_sent", n=len(sent), path=sent[-1]))
         if refused:
-            app.toast(app.t("capture_video_refused", n=len(refused), names=", ".join(refused[:3])))
+            word = "hold_video_refused" if hold else "capture_video_refused"
+            app.toast(app.t(word, n=len(refused), names=", ".join(refused[:3])))
     except Exception as ex:  # noqa: BLE001  届かない、を本人に見せる（動画はスマートフォンに残り、次に送る）
+        if hold and getattr(ex, "word", None) == "hold_video_mismatch":
+            app.toast(app.t("hold_video_mismatch"))
+            return
+        if (
+            hold and getattr(ex, "status", None) == 401
+        ):  # token の期限切れか取り消し。入り直してもらう（検-098 の 3）
+            from seed.app import hold_link
+
+            if hold_link.forget_token(app, used):  # その間に入り直した新しい token は消さない
+                app.toast(app.t("hold_expired"))
+            return
         why = str(ex).split(": ", 1)[0] or type(ex).__name__
         left = len(pending) - len(sent) - len(refused)
-        app.toast(app.t("capture_video_not_sent", n=left, why=why))
+        app.toast(app.t("hold_video_not_sent" if hold else "capture_video_not_sent", n=left, why=why))
     finally:
         app.state.pop("videos_sending", None)
 

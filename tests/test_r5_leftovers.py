@@ -18,6 +18,7 @@ from test_r4_server_body import INVITE, call, settings
 from seed import local
 from seed import lookup as L
 from seed.records import Line, Public
+from seed.server import body as B  # 本文の時間の値は body.py に移した
 from seed.server import main as M
 from seed.server.main import create_app
 
@@ -41,9 +42,9 @@ def app(tmp_path):
 @pytest.fixture
 def short_total(monkeypatch):
     """塊ごとの待ちは 0.5 秒、全部を受ける時間は 1 秒（どの口の上限でも下限の 1 秒になる速さ）。"""
-    monkeypatch.setattr(M, "BODY_WAIT", 0.5)
-    monkeypatch.setattr(M, "BODY_TOTAL_MIN", 1.0)
-    monkeypatch.setattr(M, "BODY_RATE_MIN", 1 << 40)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.5)
+    monkeypatch.setattr(B, "BODY_TOTAL_MIN", 1.0)
+    monkeypatch.setattr(B, "BODY_RATE_MIN", 1 << 40)
 
 
 def test_body_total_follows_the_route_limit():
@@ -96,7 +97,7 @@ def test_self_counted_routes_cut_a_dripping_body(app, short_total, path, raw, he
 def test_short_declared_body_is_cut_early_on_big_routes(app, short_total, monkeypatch, path):
     """Content-Length が小さい本文は、口の上限が大きくても、その大きさの時間（下限 1 秒）で 408。
     前は上限の時間（話すは約 6 分、公開は約 158 秒）まで待った。"""
-    monkeypatch.setattr(M, "BODY_RATE_MIN", 64 * 1024)  # 上限の大きい口は、上限の時間なら数分になる
+    monkeypatch.setattr(B, "BODY_RATE_MIN", 64 * 1024)  # 上限の大きい口は、上限の時間なら数分になる
     t0 = time.monotonic()
     r = call(
         app,
@@ -111,8 +112,8 @@ def test_short_declared_body_is_cut_early_on_big_routes(app, short_total, monkey
 
 
 def test_counted_cuts_a_dripping_stream(monkeypatch):
-    monkeypatch.setattr(M, "BODY_WAIT", 0.5)
-    monkeypatch.setattr(M, "BODY_TOTAL_MIN", 1.0)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.5)
+    monkeypatch.setattr(B, "BODY_TOTAL_MIN", 1.0)
 
     async def drip():
         while True:
@@ -133,9 +134,9 @@ def test_counted_cuts_a_dripping_stream(monkeypatch):
 
 def test_counted_uses_the_declared_size(monkeypatch):
     """上限が大きい口（動画）でも、Content-Length が小さければ、その大きさの時間で切る。"""
-    monkeypatch.setattr(M, "BODY_WAIT", 0.5)
-    monkeypatch.setattr(M, "BODY_TOTAL_MIN", 1.0)
-    monkeypatch.setattr(M, "BODY_RATE_MIN", 64 * 1024)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.5)
+    monkeypatch.setattr(B, "BODY_TOTAL_MIN", 1.0)
+    monkeypatch.setattr(B, "BODY_RATE_MIN", 64 * 1024)
 
     async def drip():
         while True:
@@ -164,8 +165,8 @@ def test_normal_bodies_still_pass(app, short_total):
 
 def test_slow_body_within_the_total_still_passes(app, monkeypatch):
     """塊ごとに遅くても、全部の時間の中に来れば通る。"""
-    monkeypatch.setattr(M, "BODY_WAIT", 0.5)
-    monkeypatch.setattr(M, "BODY_TOTAL_MIN", 5.0)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.5)
+    monkeypatch.setattr(B, "BODY_TOTAL_MIN", 5.0)
     words = json.dumps({"to": "nothing-here", "word": "やあ", "invite": INVITE}).encode()
     parts = [words[i : i + 16] for i in range(0, len(words), 16)]
     r = call(app, "POST", "/api/connect", parts, headers={"content-type": "application/json"}, gap=0.2)

@@ -248,7 +248,7 @@ def test_talk_shape_is_a_final_answer_for_the_app(tmp_path, claude):
     proj = single(tmp_path)
     c, code = server(tmp_path, proj)
     st = settings_mod.load(tmp_path / "phone")
-    st.invite, st.server_url = code, "http://testserver"
+    st.server_url, st.invite = "http://testserver", code  # 招待コードは置いた時のサーバーと組（検-093）
 
     class Through(httpx.BaseTransport):
         def handle_request(self, request):

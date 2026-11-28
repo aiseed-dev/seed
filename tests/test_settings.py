@@ -92,6 +92,7 @@ def test_secrets_not_written_to_seed_toml(tmp_path, credentials_in_tmp):
     assert cred == {
         "token": s.token,
         "invite": "inv-fake-0001",
+        "invite_url": s.server,  # 招待コードの組の URL（検-093）
         "draw_token": "draw-fake-0001",
         "anthropic_key": "sk-fake-key-0001",
         "meta_key": "",

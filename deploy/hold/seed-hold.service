@@ -1,0 +1,126 @@
+# seed hold — ほかの人の記録を預かるサービス（設計書 §5.27 の 8〜31、「halo に置く間」）。見本。
+# 置く人: 作者（root の作業）。置き場: 預かりの機械（初めは halo）の /etc/systemd/system/seed-hold.service
+# <…> は置く時に置き換える印。鍵、証明書、本物の番地はここに書かない。
+#
+# 置く前に（root）:
+#   useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin seedhold
+#   groupadd --system seedhold-ship（記録を外へ送る役の組。seed-hold-audit-ship.service）
+#   /srv/seed-hold は LUKS（dm-crypt）で暗号化した区画の mount の点。fscrypt（フォルダーごとの暗号化）は
+#   mount の点にならず、下の AssertPathIsMountPoint と AssertPathIsEncrypted に合わないので取らない（検-097 の 2）。下の盤の側のフォルダー（mount していない時に
+#   見える物）は root の物で 755、誰も書けない形にする（開かずに起きても、暗号化していない盤に書けない）
+#   区画を開いて mount した後の根: 持ち主 seedhold、組 seedhold-ship、許可 710（送る役は通れるが、中の一覧は読めない）。
+#   people/ と tmp/ は seed hold が 700 で作る。記録の置き場 audit/ は root が作る（検-107 の 5）:
+#     install -d -o seedhold -g seedhold-ship -m 2750 /srv/seed-hold/audit
+#     setfacl -d -m g:seedhold-ship:r /srv/seed-hold/audit
+#   （既定の ACL が在るフォルダーでは UMask が効かないので、seed hold が後から作る記録のファイルも、送る役の組が読める）
+#   dev が合言葉無しの sudo を持たない事（`sudo -n true` が断られる）、dev が seedhold にも root にもなれない事、
+#   dev が caddy の組に入っていない事（下の socket の置き場を開けるのは caddy の組だけ）を確かめる
+# 置いたら: systemctl daemon-reload、区画を開いて mount してから systemctl start seed-hold
+# enable するなら、/etc/fstab に区画の行を noauto で置く（RequiresMountsFor が待つ mount の単位が出来る）。
+# 立ち上げの時は、区画が開いていないので起きずに止まる（下の AssertPathIsMountPoint）。開いてから start する
+[Unit]
+Description=seed hold (records kept for other people)
+# 暗号化した区画（/srv/seed-hold）が開いて mount されるまで起きない。区画は立ち上げの時に作者が手で開く
+# （盤を抜かれても読めない）。
+# RequiresMountsFor は、その道に要る mount の単位（/etc/fstab の行か .mount のファイル）に Requires と After を足す物。
+# 単位が無い時の事は文書に書いていない（手で開いて mount する形では、待つ物が無く起きると読める。検-097 の 2）。AssertPathIsMountPoint は、道が mount の点でなければ
+# 起こす仕事を誤りで止める（systemd.unit の Assert…=。Condition…= は黙って飛ばすので、Assert にする）。
+# 文書: https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html
+RequiresMountsFor=/srv/seed-hold
+AssertPathIsMountPoint=/srv/seed-hold
+# その mount の下の盤が dm-crypt/LUKS である事も見る（systemd.unit の ConditionPathIsEncrypted=、246 から。
+# Assert の形も同じ）。効かない所: 見るのは盤の暗号化だけで、ext4 のフォルダーごとの暗号化は見ない。
+# loop の盤の上なら、loop より上の暗号化だけを見る。機械の盤の全体が LUKS なら、開いていない時の
+# /srv/seed-hold（全体の盤の上のフォルダー）も通るので、上の AssertPathIsMountPoint と組で使う
+AssertPathIsEncrypted=/srv/seed-hold
+# 写真と動画を解くサービス（seed-hold-decode.socket）。無くても起きるが、写真の受けは断る
+Wants=seed-hold-decode.socket
+After=seed-hold-decode.socket
+
+[Service]
+User=seedhold
+Group=seedhold
+# 作る物は持ち主だけが読める（人のフォルダー 700、ファイル 600）
+UMask=0077
+# コードと設定は root の物の置き場（dev が書けない）に、決めた版（commit）で置く。
+# 例: root で python3 -m venv /opt/seed-hold/.venv、決めた commit の写しから
+#     /opt/seed-hold/.venv/bin/pip install '<写しの道>[server,heic]'（heic は解く側が使う pillow-heif）
+# 持ち主は root、許可 755。seedhold は読むだけ
+WorkingDirectory=/opt/seed-hold
+
+# 置き場（暗号化した区画）、預かりの名、解く側の socket、記録（§5.27 の 31。区画の中の audit/。送る役の組が読める）
+Environment=SEED_HOLD_ROOT=/srv/seed-hold
+Environment=SEED_HOLD_URL=https://<預かりの名>
+Environment=SEED_HOLD_DECODER=/run/seed-hold-decode/decode.sock
+Environment=SEED_AUDIT=/srv/seed-hold/audit/audit.log
+# 預かりの機械では Claude を動かさない（§5.27 の 24）。無い道に固定し、local の呼びが必ず誤りになる様に
+Environment=SEED_CLAUDE=/nonexistent/seed-hold-runs-no-claude
+# 一時の置き場も暗号化した区画の中（§5.27 の 23）。受けの途中の本文（multipart の写し）がここに書かれる
+Environment=TMPDIR=/srv/seed-hold/tmp
+# 記録の署名の鍵（root 600）。systemd がこのサービスにだけ $CREDENTIALS_DIRECTORY の下に渡す（seed.service と同じ形）
+LoadCredential=kagi-log-key:/etc/seed-hold/log-key
+
+# Caddy とだけ unix socket で話す（線の番地の口に、機械の中の dev の過程から直に届かない様に）。
+# /run/seed-hold は seedhold:caddy の 750。uvicorn は socket を 666 にするので、開けるのは置き場に入れる
+# seedhold と caddy の組の利用者だけ
+RuntimeDirectory=seed-hold
+RuntimeDirectoryMode=0750
+ExecStartPre=+/bin/chgrp caddy /run/seed-hold
+# --forwarded-allow-ips=*: unix socket の相手は Caddy だけなので、Caddy が渡す X-Forwarded-For
+# （Cloudflare の CF-Connecting-IP。Caddyfile の注）を客の番地として読む
+# --no-access-log: 要求の一行（道と query）を journal に残さない
+# 過程は一つ。--workers を足さない。途中の動画（塊で送る物）の表はメモリにあるので、塊が別の過程に行くと
+# 見つからない（検-107 の 8）
+ExecStart=/opt/seed-hold/.venv/bin/uvicorn seed.hold.app:app --uds /run/seed-hold/seed-hold.sock --forwarded-allow-ips=* --no-access-log --limit-concurrency 256
+Restart=on-failure
+RestartSec=5
+
+# 絞り（§5.27 の 23）
+NoNewPrivileges=yes
+ProtectSystem=strict
+# 書けるのは預かりの置き場だけ（RuntimeDirectory の /run/seed-hold は systemd が別に書ける様にする）
+ReadWritePaths=/srv/seed-hold
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+MemoryMax=2G
+# 外へ出る繋ぎを切る。記録の行を機械の外へ送るのは別の単位（seed-hold-audit-ship.service）
+IPAddressDeny=any
+# 開ける socket は unix だけ（Caddy と、解く側）
+RestrictAddressFamilies=AF_UNIX
+# 呼び出しの組、名前空間、ほかの利用者の過程を隠す（検-107 の 6）と、残りの絞り（検-097 の 7）。
+# 網: 自分だけの空の網（PrivateNetwork）。道の付いた unix socket（Caddy から来る口、解く側の口）は網の世界に
+# よらず使える。IPAddressDeny=any も重ねて残す。
+# 利用者の世界: PrivateUsers で、seedhold と root のほかは nobody に見える。機械の側の世界で力を持たない。
+# 11-28 に、この PC の systemd --user で、下の全部（PrivateNetwork、PrivateUsers、MemoryDenyWriteExecute を含む）と
+# RestrictAddressFamilies=AF_UNIX を付けて、seed.hold.app が unix socket で起き、入口と登録の口が答える事、
+# webauthn と cryptography（鍵の生成）が動く事を見た
+PrivateNetwork=yes
+PrivateUsers=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# 組に無い呼び出しは、過程を殺さずに EPERM で断る（検-111）。既定は過程ごと殺す（status=31/SYS）。
+# @privileged は @chown を含み、台帳の書き替え（hold の write_json）が在る物の持ち主を写す os.chown で殺されていた。
+# 11-28 に systemd --user で、この塊と同じ絞りで seed.hold.admin enrol を三度打ち、この行が無いと二度目から
+# 落ち（一時のファイルが残る）、在ると三度とも通って台帳に三つ入る事を見た
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+RemoveIPC=yes
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

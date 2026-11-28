@@ -1,0 +1,24 @@
+# 写真と動画を解くサービスの口（設計書 §5.27 の 22）。見本。
+# 置く人: 作者（root の作業）。置き場: 預かりの機械の /etc/systemd/system/seed-hold-decode.socket
+# 置いたら: systemctl daemon-reload && systemctl enable --now seed-hold-decode.socket
+#
+# Accept=yes: 繋ぎ一つに新しい過程一つ（seed-hold-decode@.service）。過程は一つの仕事を解いて終わる。
+# 細工した一枚で壊されても、その過程はほかの人の写真を受けない（動き続ける一つの過程だと、壊した後に
+# ほかの人の写真を見て、壊した人の次の答えに混ぜて返せる）。
+# seed hold から systemd-run で子を起こす形は、seedhold に単位を起こす許しを渡す事になるので取らない。
+# 仕事と答えの形は src/seed/hold/decode.py の頭の注。
+[Unit]
+Description=seed hold photo decoder socket
+
+[Socket]
+ListenStream=/run/seed-hold-decode/decode.sock
+# 開けるのは seedhold だけ
+SocketUser=seedhold
+SocketGroup=seedhold
+SocketMode=0600
+Accept=yes
+# 同じ時に解く数の上限（一つの過程は MemoryMax=1G まで。超えた繋ぎは待たずに閉じる）
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

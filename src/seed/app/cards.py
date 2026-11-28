@@ -17,7 +17,7 @@ from seed import __version__, client, local
 from seed import fields as fields_mod
 from seed import highlights as H
 from seed import records as R
-from seed.app import capture, photo, theme
+from seed.app import capture, hold_link, photo, theme
 from seed.app.strings import DISCORD_URL, error_text
 from seed.cli import load_plan
 from seed.records import Connection, Observation, Public
@@ -579,6 +579,13 @@ def settings_card(app: App) -> list[ft.Control]:
         app.page.run_task(ask_home)
     if client.known_home(app.settings.server):
         out.append(theme.muted(t("set_home", url=app.settings.server)))
+    elif hold_link.on_hold(app):  # 預かり（設計書 §5.27）。覚えを見るだけ（網に出ない）
+        # まだ入っていない（token が無い）時は「送っています」と言わない（検-098 の 3）
+        out.append(
+            theme.muted(
+                t("set_hold", url=app.settings.server) if app.settings.invite else t("hold_login_ask")
+            )
+        )
     out.append(theme.muted(t("set_server", server=app.settings.server, version=__version__)))
 
     def change_server(e) -> None:

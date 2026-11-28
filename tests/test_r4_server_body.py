@@ -16,6 +16,7 @@ from test_server import TOKEN, public_md
 
 from seed import lookup as L
 from seed import records as R
+from seed.server import body as B  # 本文の時間の値は body.py に移した
 from seed.server import connect as C
 from seed.server import gate
 from seed.server import main as M
@@ -199,7 +200,7 @@ def test_422_shape_for_admin_and_connect(tmp_path):
 
 @pytest.fixture
 def quick(monkeypatch):
-    monkeypatch.setattr(M, "BODY_WAIT", 0.3, raising=False)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.3, raising=False)
 
 
 def test_layer_answers_408_when_the_body_stops(app, quick):
@@ -236,7 +237,7 @@ def test_admin_approve_answers_408_when_the_body_stops(tmp_path, quick):
 
 def test_a_slow_but_moving_body_is_not_cut(app, monkeypatch):
     """塊ごとの時間切れなので、遅くても次の塊が来ていれば読み続ける。"""
-    monkeypatch.setattr(M, "BODY_WAIT", 0.5)
+    monkeypatch.setattr(B, "BODY_WAIT", 0.5)
     raw = json.dumps({"lat": 34.07, "lon": 134.55}).encode()
     parts = [raw[i : i + 8] for i in range(0, len(raw), 8)]
     assert len(parts) >= 4  # 全部で 0.5 秒より長くかかる

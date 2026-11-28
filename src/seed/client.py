@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
+import math
 import re
+import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Self
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,6 +28,17 @@ HEALTH_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 VIDEO_TIMEOUT = httpx.Timeout(300.0, connect=10.0)  # 動画は大きい。一つの塊を書く・答えを待つ間
 VIDEO_CHUNK = 1024 * 1024
 _HOME: dict[str, bool] = {}  # サーバーの URL → 家のサーバーか（/health の home。設計書 §5.13）。一度だけ聞く
+_HOLD: dict[
+    str, bool
+] = {}  # サーバーの URL → 預かりか（/health の hold。設計書 §5.27）。_HOME と同じ一度の問いで覚える
+_HOLD_MISS: dict[
+    str, float
+] = {}  # /health に届かなかった URL → その時（time.monotonic）。HOLD_MISS_S の間は聞き直さない
+HOLD_MISS_S = 600.0
+LOOPBACK = ("127.0.0.1", "localhost", "::1")  # 預かりへ http で送ってよいのは、この機械の中だけ
+TAKEN_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")  # 動画の撮った時（土地の時刻、秒まで）
+HOLD_CHUNK = 32 * 1024 * 1024  # 預かりへ動画を送る塊の大きさ（§5.27 の 27。100 MB より小さく）
+UPLOAD_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")  # 預かりが作る動画の upload の名（番地に入れるので形を見る）
 
 
 class TooLarge(Exception):
@@ -153,6 +169,8 @@ class Client:
                     raise ClientError(
                         "claim_rejected", "the pickup code was not accepted", None, r.status_code
                     )
+                if _error_word(r) == "token":  # 預かりが token を断った（期限切れ、取り消し。§5.27）
+                    raise ClientError("hold_token", "the hold did not accept the token", None, r.status_code)
                 if "invite_required" in (r.text or ""):
                     raise ClientError("server_invite", "an invite code is needed", detail, r.status_code)
                 raise ClientError(
@@ -321,10 +339,13 @@ class Client:
         """動画を家のサーバーへ送る（POST /api/video）。ファイルから少しずつ流す。PC の上の置き場（畑からの道）を返す。
 
         招待コードと時と所は頭の行で送る（URL に秘密を載せない）。field は送る畑の名。
+        預かり（known_hold）へは塊で送り（hold_video）、預かりの観察の名を返す。時と所と畑は送らない。
         """
         import json
         from pathlib import Path
 
+        if known_hold(self.base):
+            return str(self.hold_video(path, where).get("observation") or "")
         path = Path(path)
         size = path.stat().st_size
 
@@ -349,6 +370,93 @@ class Client:
             timeout=VIDEO_TIMEOUT,
         )
         return str(self._json(r).get("path") or "")
+
+    # --- 預かり（seed hold。設計書 §5.27）。token は招待コードの欄の物を Authorization: Bearer で送る
+    def _bearer(self) -> dict:
+        return {"authorization": f"Bearer {self.invite}"} if self.invite else {}
+
+    def _hold_ok(self) -> None:
+        """預かりへ token、乱数、写真を送るのは https だけ（http はこの機械の中だけ。検-093）。送る前に止める。"""
+        if not hold_url_ok(self.base):
+            raise ClientError("hold_not_https", "the hold must be https")
+
+    def hold_claim(self, code: str, device: str) -> dict:
+        """受け取りコードと、入り始めた端末の乱数を token と替える（POST /api/claim。§5.27 の 13）。
+
+        乱数そのものは、この本文だけに入れる（頁の番地には sha256 だけ）。{token, name, expires} を返す。
+        """
+        self._hold_ok()
+        body = {"code": "".join(code.split()).replace("-", ""), "device": device}
+        data = self._json(self._call("POST", "/api/claim", json=body))
+        if not isinstance(data.get("token"), str) or not data["token"]:
+            raise ClientError("server_bad_answer", "the server's answer could not be read")
+        return data
+
+    def hold_photos(self, photos: list[tuple[str, bytes]], record: str | list[Line] | None = None) -> dict:
+        """写真（縮めない元）と本人の言葉の行を預かりへ（POST /api/photos。読みは呼ばない。§5.27 の 24、26）。
+
+        photos は (名, 中身) の並び。{observation, files: [{name, sha256, size}]} を返す。files の sha256 は、
+        預かりが盤に書き切った後の物。呼ぶ側が端末の元と比べる。
+        """
+        self._hold_ok()
+        if not photos:
+            raise ClientError("no_photos", "no photos to send")
+        files = [("photos", (name, b, "image/jpeg")) for name, b in photos]
+        text = _as_text(record)
+        data = self._json(
+            self._call(
+                "POST",
+                "/api/photos",
+                files=files,
+                data={"record": text} if text else {},
+                headers=self._bearer(),
+                timeout=VIDEO_TIMEOUT,
+            )
+        )
+        if not isinstance(data.get("files"), list):
+            raise ClientError("server_bad_answer", "the server's answer had no files")
+        return data
+
+    def hold_video(self, path, where: dict | None = None) -> dict:
+        """動画を塊で預かりへ（§5.27 の 27）。start で全体の大きさと sha256 を渡し、塊を番号（0 から）で置き、done。
+
+        where は動画の横の .json（撮った時と所）。start に、在って形の合う taken（YYYY-MM-DDTHH:MM:SS、土地の時刻）、
+        lat、lon だけを添える（家のサーバーへ送るのと同じ値。検-098 の 2）。
+        done の答えの sha256 と大きさが端末のファイルと合わなければ ClientError（hold_video_mismatch）。
+        {observation, sha256, size} を返す。
+        """
+        from pathlib import Path
+
+        self._hold_ok()
+        path = Path(path)
+        size, digest = file_sha256(path)
+        body: dict = {"size": size, "sha256": digest, **_where_fields(where or {})}
+        start = self._json(self._call("POST", "/api/video/start", json=body, headers=self._bearer()))
+        upload = start.get("upload")
+        if not isinstance(upload, str) or not UPLOAD_RE.fullmatch(upload):
+            raise ClientError("server_bad_answer", "the server's answer had no upload name")
+        with path.open("rb") as f:
+            n = 0
+            while b := f.read(HOLD_CHUNK):
+                self._call(
+                    "PUT",
+                    f"/api/video/{upload}/{n}",
+                    content=b,
+                    headers={**self._bearer(), "content-type": "application/octet-stream"},
+                    timeout=VIDEO_TIMEOUT,
+                )
+                n += 1
+        done = self._json(
+            self._call("POST", f"/api/video/{upload}/done", headers=self._bearer(), timeout=VIDEO_TIMEOUT)
+        )
+        if done.get("sha256") != digest or done.get("size") != size:
+            raise ClientError("hold_video_mismatch", "the hold did not keep the same video")
+        return done
+
+    def connect_window(self) -> dict:
+        """「Claude と繋ぐ」の 10 分の窓を開ける（POST /api/connect-window。§5.27 の 15、17）。"""
+        self._hold_ok()
+        return self._json(self._call("POST", "/api/connect-window", headers=self._bearer()))
 
     def claim(self, code: str) -> dict:
         """受け取りコード（数字 8 桁）を token と替える（POST /api/passkey/claim。設計書 §5.22）。
@@ -391,21 +499,111 @@ def is_home(server_url: str, transport: httpx.BaseTransport | None = None) -> bo
         return _HOME[base]
     try:
         with Client(base, "", "en", transport=transport) as c:
-            home = bool(c.health().get("home"))
+            health = c.health()
     except ClientError:
         return False
+    home = bool(health.get("home"))
     _HOME[base] = home
+    _HOLD[base] = bool(health.get("hold"))  # 同じ答えで預かりかも覚える（is_hold が聞き直さない）
     return home
 
 
+def is_hold(server_url: str, transport: httpx.BaseTransport | None = None) -> bool:
+    """預かり（seed hold。/health が hold: true。設計書 §5.27）か。is_home と同じ一度の /health で覚える。
+
+    まだ覚えていなければ is_home で聞く。届かなければ False で、その URL は HOLD_MISS_S の間聞き直さない。
+    """
+    base = server_url.rstrip("/")
+    if base not in _HOLD:
+        missed = _HOLD_MISS.get(base)
+        if missed is not None and time.monotonic() - missed < HOLD_MISS_S:
+            return False  # 少し前に届かなかった。写真ごとに聞き直さない（検-098 の 1）
+        is_home(base, transport)
+        if base not in _HOLD:
+            _HOLD_MISS[base] = time.monotonic()
+            return False
+        _HOLD_MISS.pop(base, None)
+    return _HOLD.get(base, False)
+
+
 def forget_home(server_url: str) -> None:
-    """覚えを消す（サーバーの URL を変えた時。次に聞き直す）。"""
+    """覚えを消す（サーバーの URL を変えた時。次に聞き直す）。家のサーバーか、預かりかの両方。"""
     _HOME.pop(server_url.rstrip("/"), None)
+    _HOLD.pop(server_url.rstrip("/"), None)
+    _HOLD_MISS.pop(server_url.rstrip("/"), None)
 
 
 def known_home(server_url: str) -> bool:
     """もう聞いてあって家のサーバーだったか（画面から。網には出ない）。"""
     return _HOME.get(server_url.rstrip("/"), False)
+
+
+def mark_hold(server_url: str) -> None:
+    """預かりと覚える（端末のファイルに覚えていた時。網に出ない）。"""
+    base = server_url.rstrip("/")
+    _HOLD[base] = True
+    _HOLD_MISS.pop(base, None)
+
+
+def known_hold(server_url: str) -> bool:
+    """もう聞いてあって預かりだったか（画面から。網には出ない）。"""
+    return _HOLD.get(server_url.rstrip("/"), False)
+
+
+def hold_url_ok(server_url: str) -> bool:
+    """預かりへ送ってよい URL か。https か、この機械の中（127.0.0.1、localhost、::1）の http だけ。"""
+    try:
+        u = urlsplit(server_url.strip())
+        host = u.hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return u.scheme == "https" or (u.scheme == "http" and host in LOOPBACK)
+
+
+def login_mark(digest: str) -> str:
+    """入る頁と同じ短い印（乱数の sha256 の頭 6 字を二字ずつ。例 "A1-B2-C3"。検-095）。"""
+    return "-".join(digest[i : i + 2] for i in (0, 2, 4)).upper()
+
+
+def _where_fields(where: dict) -> dict:
+    """動画の撮った時と所のうち、預かりへ送る物（taken、lat、lon）。形の合わない物は落とす。"""
+    out: dict = {}
+    taken = where.get("taken")
+    if isinstance(taken, str) and TAKEN_RE.fullmatch(taken):
+        out["taken"] = taken
+    lat, lon = where.get("lat"), where.get("lon")
+    ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lat, lon))
+    if ok and -90 <= lat <= 90 and -180 <= lon <= 180:
+        out["lat"], out["lon"] = float(lat), float(lon)
+    return out
+
+
+def new_device() -> str:
+    """預かりに入り始めた端末の乱数（32 バイトを hex の 64 字で。§5.27 の 13）。"""
+    return secrets.token_hex(32)
+
+
+def device_digest(device: str) -> str:
+    """乱数の sha256（hex）。頁の番地 /login?d= に入れるのはこれだけ。預かりは sha256(device の字) と比べる。"""
+    return hashlib.sha256(device.encode("ascii")).hexdigest()
+
+
+def hold_login_url(server_url: str, device: str) -> str:
+    """預かりのパスキーで入る頁の URL（<URL>/login?d=<乱数の sha256>）。"""
+    return f"{server_url.rstrip('/')}/login?d={device_digest(device)}"
+
+
+def file_sha256(path) -> tuple[int, str]:
+    """ファイルの大きさと sha256（hex）。少しずつ読む（大きな動画をメモリに置かない）。"""
+    h = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as f:
+        while b := f.read(1024 * 1024):
+            h.update(b)
+            size += len(b)
+    return size, h.hexdigest()
 
 
 # サーバーに鍵が無い口の error の語 → 本人に出す札（strings.py）

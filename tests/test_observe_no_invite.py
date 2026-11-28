@@ -53,7 +53,9 @@ def test_no_invite_explicit_server_never_sends(seedfolder, photo, fake, capsys):
 
 def test_with_invite_says_where_and_what_before_sending(seedfolder, photo, fake, capsys):
     f = str(seedfolder)
-    assert cli.main(["invite", "--folder", f, "CODE-FOR-TEST"]) == 0
+    assert (
+        cli.main(["invite", "--folder", f, "--server-url", "https://example.test", "CODE-FOR-TEST"]) == 0
+    )  # 組（検-093）
     capsys.readouterr()
     assert cli.main(["observe", "--folder", f, "--server-url", "https://example.test", str(photo)]) == 0
     assert len(fake) == 1 and fake[0][0] == "https://example.test"
@@ -67,7 +69,9 @@ def test_the_line_names_what_else_goes_with_the_photos(seedfolder, photo, fake, 
     from test_photos import make_jpeg
 
     f = str(seedfolder)
-    assert cli.main(["invite", "--folder", f, "CODE-FOR-TEST"]) == 0
+    assert (
+        cli.main(["invite", "--folder", f, "--server-url", "https://example.test", "CODE-FOR-TEST"]) == 0
+    )  # 組（検-093）
     url = ["--server-url", "https://example.test"]
     assert cli.main(["observe", "--folder", f, *url, str(photo)]) == 0
     capsys.readouterr()
@@ -84,7 +88,9 @@ def test_the_line_names_what_else_goes_with_the_photos(seedfolder, photo, fake, 
 
 def test_the_line_leaves_out_what_is_not_sent(seedfolder, photo, fake, capsys):
     f = str(seedfolder)
-    assert cli.main(["invite", "--folder", f, "CODE-FOR-TEST"]) == 0
+    assert (
+        cli.main(["invite", "--folder", f, "--server-url", "https://example.test", "CODE-FOR-TEST"]) == 0
+    )  # 組（検-093）
     capsys.readouterr()
     assert cli.main(["observe", "--folder", f, "--server-url", "https://example.test", str(photo)]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if "example.test" in x)

@@ -1,0 +1,13 @@
+# seed-hold-audit-ship.service を五分ごとに起こす（設計書 §5.27 の 31）。見本。
+# 置く人: 作者（root の作業）。置き場: 預かりの機械の /etc/systemd/system/seed-hold-audit-ship.timer
+# 置いたら: systemctl daemon-reload && systemctl enable --now seed-hold-audit-ship.timer
+# 五分: 機械に入られて記録を消されても、外に無い行は最後の五分の分まで
+[Unit]
+Description=Ship seed hold audit log every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

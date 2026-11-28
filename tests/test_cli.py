@@ -85,7 +85,8 @@ def test_observe_prints_coarse_coord(seedfolder, photo, capsys):
 
 
 def test_observe_without_server_keeps_observation(seedfolder, photo, capsys):
-    cli.main(["invite", "--folder", str(seedfolder), "CODE-FOR-TEST"])  # 招待コードが無いと送らない（検-041）
+    # 招待コードが無いと送らない（検-041）。招待コードは入れた時のサーバーと組（検-093）
+    cli.main(["invite", "--folder", str(seedfolder), "--server-url", "http://127.0.0.1:9", "CODE-FOR-TEST"])
     code = cli.main(
         ["observe", "--folder", str(seedfolder), "--server-url", "http://127.0.0.1:9", str(photo)]
     )

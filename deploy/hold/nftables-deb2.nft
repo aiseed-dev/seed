@@ -1,0 +1,63 @@
+#!/usr/sbin/nft -f
+# 公開のサーバー（deb2）の nftables。預かりの名の繋ぎを、開かずに線の先へ流す（設計書 §5.27 の 2、7）。見本。
+# 置く人: 作者（root の作業）。置き場: deb2 の /etc/nftables.d/seed-hold.nft など、/etc/nftables.conf から include する
+# <…> は置く時に置き換える印。置いたら: nft -c -f <この道> で確かめてから nft -f
+# 流すには deb2 で転送を開ける: このファイルを置いて確かめてから、/etc/sysctl.d/ に net.ipv4.ip_forward = 1
+#
+# Cloudflare は、預かりの名だけ元の口を 8443 にして deb2 へ来る（Origin Rules。cloudflare.md）。
+# deb2 は 8443 を自分で聞かず、Caddy の設定も変えない。来た繋ぎの宛先を線の先の halo の 443 に替えて
+# （DNAT）、送り元を deb2 の線の番地に替えて（SNAT。halo の AllowedIPs が deb2 の線の番地一つなので要る）流すだけ。
+# TLS は halo の Caddy が開く。deb2 は中身を読めない（預かりの名の証明書も、それを作れる鍵も持たない）。
+#
+# 転送（forward）は、この table で流す物を数え上げ、ほかは落とす（policy drop）。ip_forward=1 にすると、
+# 何も無ければ deb2 は、どの口からどの口へも流す機械になる。ほかの表の転送の決まりに頼らない（検-097 の 7）。
+# nftables では、どれか一つの表の base chain が落とせば落ちる。deb2 が、ほかにも流している物（docker など）が
+# 在るなら、ip_forward=1 にする前に `sudo nft list ruleset` で見て、その物を下の forward に書き足す。
+# 入る向き（input）は、deb2 の今の守りに任せ、預かりに関わる物だけを落とす（policy accept）。
+#
+# 何度読み直しても同じになる様に、頭で、この table だけを作ってから消して、作り直す
+# （置き直しは sudo nft -f <この道>。ほかの table には触らない）。
+# Cloudflare の範囲は https://www.cloudflare.com/ips/ の一覧（ips-v4）を置く。変わる事があるので、運用の時に見直す。
+# 預かりの名の DNS は A の記録（deb2 の IPv4）だけにする（cloudflare.md）。IPv6 の 8443 は流さない。
+
+table inet seed_hold
+delete table inet seed_hold
+
+table inet seed_hold {
+	set cloudflare_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { <https://www.cloudflare.com/ips-v4 の一覧を , で区切って> }
+	}
+
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		# Cloudflare の範囲から 8443 に来た物だけを、線の先の halo の 443 へ
+		iifname "<deb2 の外の口>" ip saddr @cloudflare_v4 tcp dport 8443 dnat ip to <halo の線の番地>:443
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		# 送り元を deb2 の線の番地に（halo は deb2 の線の番地からの 443 だけを受ける）
+		oifname "wghold" ip daddr <halo の線の番地> tcp dport 443 snat ip to <deb2 の線の番地>
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		# 流すのは、上で宛先を替えた Cloudflare からの 443 と、その答えだけ
+		iifname "<deb2 の外の口>" oifname "wghold" ip daddr <halo の線の番地> tcp dport 443 ct status dnat ct state new accept
+		iifname "<deb2 の外の口>" oifname "wghold" ct status dnat ct state established accept
+		# 預かりの機械から deb2 の先へは、来た繋ぎへの答えだけ（新しく始める物は policy drop で落ちる）
+		iifname "wghold" oifname "<deb2 の外の口>" ct status dnat ct state established accept
+		# deb2 がほかに流している物が在れば、ここに書き足す
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		# 8443 は deb2 自身では聞かない（Cloudflare の範囲の外から来た物、IPv6 で来た物はここで落ちる）
+		tcp dport 8443 drop
+		# 預かりの機械から deb2 へは、線の上で何も通さない（入られても、公開のサーバーへ広がらない。§5.27 の 7）
+		iifname "wghold" ct state established,related accept
+		iifname "wghold" drop
+	}
+}

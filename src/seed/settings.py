@@ -38,7 +38,14 @@ ENV_TALK_ROOT = "SEED_TALK_ROOT"
 ENV_CREDENTIALS = "SEED_CREDENTIALS"  # 秘密の置き場を変える（テストや別の人）
 DEFAULT_CREDENTIALS = "~/.config/seed/credentials.toml"
 CREDENTIALS_FILENAME = "credentials.toml"
-SECRETS = ("token", "invite", "draw_token", "anthropic_key", "meta_key")  # seed.toml に書かない欄
+SECRETS = (
+    "token",
+    "invite",
+    "invite_url",
+    "draw_token",
+    "anthropic_key",
+    "meta_key",
+)  # seed.toml に書かない欄
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"  # 自分の鍵で呼ぶ時の既定（サーバーの読みと同じ）
 ROUTES = ("local", "key", "server")  # Claude を呼ぶ所: 手元の Claude Code、自分の鍵、サーバー
 
@@ -57,6 +64,7 @@ COMMENTS = {
 CREDENTIAL_COMMENTS = {
     "token": "触らない。公開の書き直しと取り下げに使う",
     "invite": "招待コード（Discord で渡す）。サーバーで読む・公開・一言に要る",
+    "invite_url": "invite がどのサーバーの物か。違うサーバーへは invite を送らない（検-093）",
     "draw_token": "seed grow --draw の描く機械（halo の門）の token。Authorization: Bearer で送る",
     "anthropic_key": "自分の Claude の鍵（Anthropic の API の鍵）。アプリが Anthropic の API に直に送るだけ",
     "meta_key": "Meta の Model API の鍵。写真の覆い％（SAM 3.1）と声の書き取り（Muse Voice Transcribe）だけに使う",
@@ -80,7 +88,10 @@ class Settings:
         ""  # "auto" は PC のアプリを開いた時に seed home を子として始める（設計書 §5.19）。空なら始めない
     )
     token: str = ""
-    invite: str = ""
+    invite: str = ""  # 下の property（invite_for）。組の URL のサーバーへだけ渡す
+    invite_url: str = (
+        ""  # invite がどのサーバーの物か（入れた時の相手）。空は古い形で、server_url の物とみなす
+    )
     draw_token: str = ""
     anthropic_key: str = _field(default="", repr=False)  # 値を repr（例外の文、ログ）に出さない
     meta_key: str = _field(default="", repr=False)  # SAM 3.1 と声の書き取り（meta.py）
@@ -142,6 +153,17 @@ class Settings:
         """呼ぶサーバー。override_url → 環境変数 SEED_SERVER_URL → server_url。前の二つはファイルに書かない。"""
         return (self.override_url or os.environ.get(ENV_SERVER) or self.server_url).rstrip("/")
 
+    def invite_for(self, server: str) -> str:
+        """server へ送ってよい招待コード（token）。組の URL と違えば空（--server-url、SEED_SERVER_URL、URL を
+        替えた後に、前の相手の token を送らない。検-093）。組が無い古い形は server_url の物とみなす。"""
+        raw = self.__dict__.get("_invite", "")
+        bound = (self.invite_url or self.server_url).rstrip("/")
+        return raw if raw and server.rstrip("/") == bound else ""
+
+    def _raw(self, name: str):
+        """書く値（invite は組を見ない元の値）。"""
+        return self.__dict__.get("_invite", "") if name == "invite" else getattr(self, name)
+
     def render(self) -> str:
         """seed.toml の文。秘密は書かない（移せなかった物だけ残す）。"""
         out = []
@@ -156,7 +178,7 @@ class Settings:
                 continue
             if f.name == "home_start" and not self.home_start:  # 選ぶまでは書かない
                 continue
-            line = f"{f.name} = {_toml_str(getattr(self, f.name))}"
+            line = f"{f.name} = {_toml_str(self._raw(f.name))}"
             if f.name in COMMENTS:
                 line = f"{line:<30} # {COMMENTS[f.name]}"
             out.append(line)
@@ -171,7 +193,7 @@ class Settings:
         for k in SECRETS:
             if k in self.kept_inline:
                 continue
-            line = f"{k} = {_toml_str(getattr(self, k))}"
+            line = f"{k} = {_toml_str(self._raw(k))}"
             out.append(f"{line:<40} # {CREDENTIAL_COMMENTS[k]}")
         out += [f"{k} = {_toml_value(v)}" for k, v in self.cred_extra.items() if not isinstance(v, dict)]
         return "\n".join(out) + "\n"
@@ -208,6 +230,23 @@ class Settings:
         s.extra = {k: v for k, v in data.items() if k not in known}
         return s
 
+
+def _get_invite(self: Settings) -> str:
+    """今のサーバー（Settings.server）へ送ってよい招待コード。組の URL と違えば空。"""
+    return self.invite_for(self.server)
+
+
+def _set_invite(self: Settings, value: str) -> None:
+    """招待コードを置く。作り終えた後に置いた時は、今のサーバーと組にする（空なら組も空）。
+
+    作る間（__init__、parse）は組を触らない（組は invite_url の欄から入る）。
+    """
+    self.__dict__["_invite"] = value
+    if "pick" in self.__dict__:  # 欄の最後まで入った後（作り終えた後）
+        self.invite_url = self.server if value else ""
+
+
+Settings.invite = property(_get_invite, _set_invite)  # type: ignore[assignment]
 
 NOT_WRITTEN = frozenset({"extra", "path", "override_url", "credentials", "cred_extra", "kept_inline", "pick"})
 FIELDS_DIR = "fields"  # プロジェクトの中の畑の置き場（設計書 §5.12）
@@ -329,13 +368,15 @@ def load(
     s.cred_extra = {k: v for k, v in cred.items() if k not in SECRETS}
     moved, kept = [], []
     for k in SECRETS:
-        inline = getattr(s, k)  # seed.toml に書かれていた値（古い形）
+        inline = s._raw(k)  # seed.toml に書かれていた値（古い形）
         stored = str(cred.get(k) or "")
         if inline and stored and inline != stored:
             kept.append(k)  # 両方に違う値。消すと失うので seed.toml に残す
             s.kept_inline.add(k)
         elif inline:
             moved.append(k)
+        elif k == "invite":
+            s.__dict__["_invite"] = stored  # 組は下の invite_url から（置き直して組を替えない）
         else:
             setattr(s, k, stored)
     if moved:
@@ -351,6 +392,10 @@ def load(
             f"このフォルダー用に {ENV_CREDENTIALS} で別の置き場を指すと移せる",
             file=sys.stderr,
         )
+    raw_invite = s.__dict__.get("_invite", "")
+    if raw_invite and not s.invite_url and "invite" not in s.kept_inline:
+        # 古い形（組の URL の欄が無い）: その時の server_url と組にして、一度だけ書き戻す（検-093）
+        s.invite_url, changed = s.server_url.rstrip("/"), True
     if not s.token:
         s.token, changed = secrets.token_urlsafe(24), True
     if not s.language:

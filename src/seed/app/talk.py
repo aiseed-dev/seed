@@ -41,7 +41,7 @@ from seed import album, client, direct, land, local, loose, photos
 from seed import handbook as HB
 from seed import highlights as H
 from seed import prompts as P
-from seed.app import capture, cards, photo, theme
+from seed.app import capture, cards, hold_link, photo, theme
 from seed.app.strings import error_text
 from seed.app.strings import s as s_text_of
 from seed.cli import package_skill, public_photos, read_local, read_on_server, read_with_key
@@ -248,6 +248,9 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
     if via == "server" and not app.settings.invite:
         ask_invite(app)
         return False
+    if via == "server" and hold_link.on_hold(app):  # 預かりに読む口は無い（設計書 §5.27 の 24）
+        say(app, app.t("hold_no_read"))
+        return False
     hb = HB.load(app.folder)
     if hb.problem:
         say(app, app.t("handbook_problem", why=hb.problem))
@@ -269,7 +272,12 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
 
 
 async def home_server(app: App) -> bool:
-    """写真を家のサーバー（seed home。設計書 §5.13）に送るか。サーバーで読む時だけ聞く（URL ごとに一度）。"""
+    """写真を家のサーバー（seed home。設計書 §5.13）に送るか。サーバーで読む時だけ聞く（URL ごとに一度）。
+
+    預かり（設計書 §5.27）も True（カメラを出た時の動画は、預かりへも送る。client.video が塊で送る）。
+    """
+    if await hold_link.hold_server(app):
+        return True
     if read_via(app) != "server" or not app.settings.invite:
         return False
     return await asyncio.to_thread(client.is_home, app.settings.server)
@@ -277,6 +285,9 @@ async def home_server(app: App) -> bool:
 
 async def send_photos(app: App, paths: list[Path], text: str) -> bool:
     """写真を記録に取り込み、観察にして読む。取り込めたか（photos/ に写したか）を返す。"""
+    # 預かりと覚えている人は、送れるか分からない時（網が無い、token が無い）も一覧に足して残す（検-110）
+    if hold_link.on_hold(app) or await hold_link.hold_server(app):
+        return await send_photos_hold(app, paths, text)
     # 家のサーバーへ送る時は、スマートフォンには読み用の小さな写しだけを残す（元は PC へ。seed.toml は変えない）
     home = await home_server(app)
     keep = "text" if home else app.settings.keep
@@ -304,6 +315,36 @@ async def send_photos(app: App, paths: list[Path], text: str) -> bool:
     return True
 
 
+async def send_photos_hold(app: App, paths: list[Path], text: str) -> bool:
+    """預かり（設計書 §5.27 の 24、26）へ。記録に元のまま取り込み（端末の元は消さない）、観察にして送る。読みは呼ばない。
+
+    読み用の小さな写し（keep の text）にはしない。預かりの答えの sha256 と比べるのは、この元。
+    """
+    from seed import keep as keep_mod
+
+    keep = app.settings.keep if keep_mod.full_jpeg(app.settings.keep) else "photos"
+    try:
+        rel = await asyncio.to_thread(photos.import_photos, app.folder, paths, keep)
+    except photos.PhotoError as ex:
+        say_error(app, ex)
+        return False
+    except (OSError, TimeoutError) as ex:
+        say(app, str(ex))
+        return False
+    try:
+        obs = await asyncio.to_thread(photos.observation_for, app.folder, rel, app.lang)
+    except (photos.PhotoError, OSError) as ex:
+        say_error(app, ex)
+        return True
+    obs.kind = app.state.get("kind", "own")
+    if text:
+        obs.say("said", text.replace("\n", " "))
+    obs.write(app.folder.observation_path(obs))
+    app.state.pop("next_words", None)
+    await hold_link.send_observation(app, app.folder.observation_path(obs).stem, rel)
+    return True
+
+
 async def send_words(app: App, text: str) -> None:
     """言葉だけ。Claude を呼ぶ所の通りに頼む（直す、計画、公開の下書きなどの細かい作業）。
 
@@ -324,6 +365,11 @@ async def send_words(app: App, text: str) -> None:
             return
         app.state["claude_session"] = session
         add_reply(app, before, reply or app.t("talk_done"))
+        return
+    if via == "server" and await hold_link.hold_server(app):
+        # 預かりに話す口（/api/talk）は無い。言葉は端末の記録に残し、Claude のアプリで話す案内を出す（§5.27 の 24）
+        kept = note_words(app, text)
+        say(app, (app.t("hold_words_kept") + "\n" if kept else "") + app.t("hold_talk"))
         return
     if via in ("key", "server"):
         # プロジェクト全体では、今は一つ目の畑で（talk_whole_pick の一文を入力の上に出す）
@@ -499,7 +545,10 @@ async def take_server(app: App, text: str) -> None:
         return
     url = url.rstrip("/")
     app.state["await_server"] = False
+    if url != app.settings.server_url:
+        app.settings.invite = ""  # 前のサーバーの token を新しい相手へ送らない（検-093）
     app.settings.server_url = url
+    hold_link.forget_other(app)  # 前の URL の「預かり」の覚えを消す（検-110）
     app.settings.save()
     client.forget_home(url)
     app.state.pop("home_asked", None)  # 設定の札でもう一度聞く
@@ -518,8 +567,11 @@ async def find_home(app: App) -> None:
         return
     app.state.pop("await_server", None)
     app.state.pop("await_key", None)
+    if url.rstrip("/") != app.settings.server_url:
+        app.settings.invite = ""  # 前のサーバーの token を見つけた PC へ送らない（検-093）
     app.settings.server_url = url.rstrip("/")
     app.settings.read = "server"
+    hold_link.forget_other(app)  # 前の URL の「預かり」の覚えを消す（検-110）
     app.settings.save()
     client.forget_home(app.settings.server)
     app.state.pop("home_asked", None)
@@ -552,6 +604,12 @@ async def take_invite(app: App, code: str) -> None:
     app.settings.invite = typed
     app.settings.save()
     say(app, line)
+    if hold_link.on_hold(
+        app
+    ):  # 預かりでは読まない（設計書 §5.27 の 24）。入り直しが通ったら一度送り直す（検-110）
+        await hold_link.resend(app)
+        app.refresh()
+        return
     name = last_name(app)
     if name is None:
         return
@@ -1900,8 +1958,11 @@ def view(app: App) -> ft.View:
         reverse=True,
         padding=ft.Padding.only(bottom=8),
     )
+    hold = hold_link.talk_card(app)  # 預かり: Claude のアプリで話す案内（設計書 §5.27 の 24）
     body = ft.Column(
-        [lines, example_chips(app, examples(app), one_line=True), composer(app)], spacing=10, expand=True
+        [lines, *([hold] if hold else []), example_chips(app, examples(app), one_line=True), composer(app)],
+        spacing=10,
+        expand=True,
     )
     return app.frame("/", body)
 

@@ -8,6 +8,8 @@
 - パスキーのファイルは JSON。持つのは公開の鍵だけで、秘密の鍵は本人の端末から出ない。
   取り消した行は消さず、日を書く（台帳と同じ）。
 - 問いの値（challenge）と受け取りコードはメモリだけ。5 分で消え、一度きり。覚える数に上限を置き、古い物から捨てる。
+- 人の見分け（設計書 §5.27 の 9）: 呼ぶ側が人の id（person）を渡せば、行に持ち、呼び名でなく person で引く。
+  WebAuthn の利用者の番号（user handle）も person から作る。渡さなければ今の通り呼び名で見分ける（公開の seed）。
 """
 
 from __future__ import annotations
@@ -133,6 +135,8 @@ def _parse(text: str) -> list[dict]:
             raise PasskeyError(f"パスキーの {k['name']} の scope は並びで書く")
         if any(f in k for f in SECRET_FIELDS):
             raise PasskeyError(f"パスキーの {k['name']} に置かない欄がある")
+        if "person" in k and not (isinstance(k["person"], str) and k["person"]):
+            raise PasskeyError(f"パスキーの {k['name']} の person は空でない文字で書く")
     return keys
 
 
@@ -222,13 +226,39 @@ def find(keys: list[dict], cred_id: str) -> dict | None:
     return None
 
 
-def live_ids(keys: list[dict], name: str) -> list[str]:
-    """その呼び名の生きている鍵の番号（登録の時に、同じ端末で二つ作らないように渡す）。"""
-    return [k["id"] for k in keys if k["name"] == name and live(k)]
+def _mine(k: dict, name: str, person: str | None) -> bool:
+    """その人の行か。person を渡せば person だけで見る（呼び名は見ない）。無ければ呼び名で見る。"""
+    return k.get("person") == person if person is not None else k["name"] == name
 
 
-def user_handle(keys: list[dict], name: str) -> str:
-    """その呼び名の利用者の番号（base64url、乱数 16 バイト）。在れば同じ物、無ければ新しく。"""
+def live_ids(keys: list[dict], name: str, person: str | None = None) -> list[str]:
+    """その人の生きている鍵の番号（登録の時に、同じ端末で二つ作らないように渡す）。
+
+    person を渡せば person で引く（同じ呼び名のほかの人の鍵は入らない）。無ければ呼び名で引く。
+    """
+    return [k["id"] for k in keys if _mine(k, name, person) and live(k)]
+
+
+def person_handle(person: str) -> str:
+    """人の id から作る利用者の番号（base64url）。同じ id からはいつも同じ物。
+
+    人の id はサーバーが作る乱数で、呼び名も個人の事も入らない（WebAuthn は利用者の番号に個人の事を入れない様に言う）。
+    WebAuthn の上限は 64 バイト。
+    """
+    raw = person.encode("utf-8")
+    if not raw or len(raw) > 64:
+        raise PasskeyError("人の id の長さが違う")
+    return b64u(raw)
+
+
+def user_handle(keys: list[dict], name: str, person: str | None = None) -> str:
+    """その人の利用者の番号（base64url）。
+
+    person を渡せば person から作る（呼び名から作らない。同じ呼び名の二人が同じ番号にならない）。
+    無ければ呼び名で探し、在れば同じ物、無ければ新しく（乱数 16 バイト）。
+    """
+    if person is not None:
+        return person_handle(person)
     for k in keys:
         if k["name"] == name and isinstance(k.get("user"), str):
             return k["user"]
@@ -245,14 +275,18 @@ def add(
     user: str,
     transports: list[str] | None = None,
     today: dt.date | None = None,
+    person: str | None = None,
 ) -> dict:
-    """一件足す。同じ鍵の番号が在れば断る。"""
+    """一件足す。同じ鍵の番号が在れば断る。person を渡せば行に持つ（その時 user は person から作った物に限る）。"""
     today = today or dt.date.today()
+    if person is not None and user != person_handle(person):
+        raise PasskeyError("利用者の番号が人の id と合わない")
     with _locked(path):
         keys = load(path)
         if find(keys, cred_id) is not None:
             raise PasskeyError("このパスキーはもう在る")
         entry = {
+            **({"person": person} if person is not None else {}),
             "name": name,
             "scope": list(dict.fromkeys(scopes)),
             "id": cred_id,
@@ -282,9 +316,10 @@ def touch(path: Path, cred_id: str, sign_count: int, today: dt.date | None = Non
         save(path, keys)
 
 
-def revoke(path: Path, name: str, today: dt.date | None = None) -> int:
-    """その呼び名の生きているパスキーを取り消す。行は消さず、日を書く。取り消した数（0 もある）。
+def revoke(path: Path, name: str = "", today: dt.date | None = None, person: str | None = None) -> int:
+    """その人の生きているパスキーを取り消す。行は消さず、日を書く。取り消した数（0 もある）。
 
+    person を渡せば person で引く（呼び名は見ない）。無ければ呼び名で引く。
     書いた後に読み直し、取り消した物が取り消したままかを見る。違えば PasskeyError。
     """
     today = today or dt.date.today()
@@ -292,7 +327,7 @@ def revoke(path: Path, name: str, today: dt.date | None = None) -> int:
         keys = load(path)
         done = []
         for k in keys:
-            if k["name"] == name.strip() and live(k):
+            if _mine(k, name.strip(), person) and live(k):
                 k["revoked"] = today.isoformat()
                 done.append(k["id"])
         if done:
@@ -300,12 +335,53 @@ def revoke(path: Path, name: str, today: dt.date | None = None) -> int:
     if done:
         now = load(path)
         if any((k := find(now, i)) is None or live(k) for i in done):
-            raise PasskeyError(f"{name} の取り消しがファイルに残っていない。もう一度取り消す")
+            raise PasskeyError(f"{name or 'その人'} の取り消しがファイルに残っていない。もう一度取り消す")
     return len(done)
 
 
-def rows(path: Path) -> list[dict]:
-    """一覧に出す物。公開の鍵と利用者の番号は出さない。鍵の番号は頭の 8 字だけ。"""
+def remove(path: Path, cred_id: str, person: str, today: dt.date | None = None) -> bool:
+    """その人（person）の生きている鍵を一つ取り消す（行は消さず、日を書く）。外したら True。
+
+    鍵の番号の行が無い、もう取り消した、person の行でない時は、何もせず False。本人が一つを外す時に使う
+    （最後の一つかを見るのは呼ぶ側）。
+    """
+    if not isinstance(person, str) or not person:
+        raise PasskeyError("person が要る")
+    today = today or dt.date.today()
+    with _locked(path):
+        keys = load(path)
+        k = find(keys, cred_id)
+        if k is None or k.get("person") != person or not live(k):
+            return False
+        k["revoked"] = today.isoformat()
+        save(path, keys)
+    return True
+
+
+def forget(path: Path, person: str) -> int:
+    """その人（person）の行を、取り消しの印でなく行ごとファイルから外す（人を消す時。設計書 §5.27 の 29）。外した数。
+
+    呼び名、公開の鍵、利用者の番号も残らない。person の無い行（公開の seed の形）は触らない。
+    書いた後に読み直し、その人の行が残っていれば PasskeyError。
+    """
+    if not isinstance(person, str) or not person:
+        raise PasskeyError("person が要る")
+    with _locked(path):
+        keys = load(path)
+        kept = [k for k in keys if k.get("person") != person]
+        n = len(keys) - len(kept)
+        if n:
+            save(path, kept)
+    if n and any(k.get("person") == person for k in load(path)):
+        raise PasskeyError("その人のパスキーがファイルに残っている。もう一度外す")
+    return n
+
+
+def rows(path: Path, person: str | None = None) -> list[dict]:
+    """一覧に出す物。公開の鍵と利用者の番号は出さない。鍵の番号は頭の 8 字だけ。
+
+    person を渡せば、その人の行だけ（本人の頁）。無ければ全部。
+    """
     return [
         {
             "name": k["name"],
@@ -317,6 +393,7 @@ def rows(path: Path) -> list[dict]:
             "revoked": str(k.get("revoked", "")),
         }
         for k in load(path)
+        if person is None or k.get("person") == person
     ]
 
 

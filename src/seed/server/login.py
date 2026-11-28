@@ -5,7 +5,7 @@
 頁に出る受け取りコード（数字 8 桁、5 分、一度きり）をアプリの招待コードの欄に打つ → アプリが claim で token と替える。
 
 パスキーのファイルと問いの値と webauthn の呼び出しは passkey.py（seed のほかの部品を import しない）。
-門の答えの形（403 invite_required、429、受け付けを止めている 503）と記録は main.py の物を使う。
+門の答えの形（403 invite_required、429、受け付けを止めている 503）と記録は main.py の物を、本文の受け方は body.py の物を使う。
 記録にもログにも、コード、token、鍵、問いの値、state は書かない。
 """
 
@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse
 
 from . import gate, pages
 from . import passkey as PK
+from .body import TooLarge, _counted, _declared, _error
 from .limits import net_of
 from .settings import Settings
 
@@ -70,9 +71,9 @@ def mount(app: FastAPI, settings: Settings) -> None:
     def unavailable():
         """家のサーバーは 404。用意が無ければ 503。使えれば None。"""
         if settings.home is not None:
-            return M._error(404, "not_found")
+            return _error(404, "not_found")
         if not settings.passkey_ready():
-            return M._error(503, "passkey_unavailable", detail=[NOT_READY])
+            return _error(503, "passkey_unavailable", detail=[NOT_READY])
         return None
 
     def owner(request: Request) -> str:
@@ -89,7 +90,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
         left = settings.tries.blocked(ip)
         if left <= 0:
             return None
-        r = M._error(
+        r = _error(
             429,
             "too_many_tries",
             detail=f"何度も間違えたので、あと {M._minutes(left)} 分ほど受け付けません。",
@@ -100,13 +101,13 @@ def mount(app: FastAPI, settings: Settings) -> None:
     def rejected(ip: str, action: str, actor: str, reason: str, error: str = "passkey_rejected"):
         settings.journal.deny(ip, actor or "?", action, f"断った: {reason}")
         words = CLAIM_REJECTED if error == "claim_rejected" else REJECTED
-        return M._error(403, error, reason=reason, detail=[words.get(reason, REJECTED["verify"])])
+        return _error(403, error, reason=reason, detail=[words.get(reason, REJECTED["verify"])])
 
     async def body(request: Request) -> dict | None:
         try:
-            raw = b"".join([c async for c in M._counted(request.stream(), BODY_MAX, M._declared(request))])
+            raw = b"".join([c async for c in _counted(request.stream(), BODY_MAX, _declared(request))])
             data = json.loads(raw or b"{}")
-        except (M.TooLarge, ValueError):
+        except (TooLarge, ValueError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -133,7 +134,7 @@ def mount(app: FastAPI, settings: Settings) -> None:
         if who is None or entry is None:
             settings.journal.deny(ip, actor, action, f"断った: {why}")
             M._missed(settings, ip, why, action)
-            return M._error(403, "invite_required", reason=why, detail=[ENROL_DENIED[why]])
+            return _error(403, "invite_required", reason=why, detail=[ENROL_DENIED[why]])
         grants = [g for g in entry.get("grants") or ["member"] if g in gate.SCOPES] or ["member"]
         return str(entry["name"]), gate.code_hash(code), grants
 

@@ -1,0 +1,42 @@
+# seed hold の記録の行を、機械の外（別の機械の追記だけの置き場）へ送る単位（設計書 §5.27 の 31）。見本。
+# 置く人: 作者（root の作業）。置き場: 預かりの機械の /etc/systemd/system/seed-hold-audit-ship.service
+# seed-hold-audit-ship.timer が起こす（これだけを enable しない）。
+#
+# root は機械の中の記録を消せるので、行を機械の外にも持つ。seed hold は外へ出る繋ぎを切っている
+# （IPAddressDeny=any）ので、送るのはこの別の単位で、通すのは送り先の番地だけ。
+# 置く前に（root）:
+#   useradd --system --gid seedhold-ship --home-dir /nonexistent --shell /usr/sbin/nologin seedhold-ship
+#   記録の置き場は区画の中の /srv/seed-hold/audit（seedhold が書き、seedhold-ship の組が読む。根は 710 で、
+#   送る役は通れるが一覧は読めない。people/ と tmp/ は 700 で入れない）。作り方は seed-hold.service の頭の注。
+#   記録のファイルがまだ無い間は、送る物が無いので何もせず済む。seed hold が後から作るファイルも、audit/ の
+#   既定の ACL で送る役の組が読める（検-097 の 7）
+#   送る鍵（ssh-keygen -t ed25519、合言葉無し）を /etc/seed-hold/ship-key（root 600）に。公開の半分を受ける側へ
+#   受ける側の機械の鍵（ssh-keyscan で取り、指紋を受ける側で確かめた物）を /etc/seed-hold/ship-known_hosts（root 644）に。
+#   /etc/seed-hold は root の 755（中の鍵のファイルは 600 なので、送る役は known_hosts のほかを読めない）
+#   受ける側の縛り（追記だけ）は seed-hold-audit-ship.sh の注。受ける側の命令は seed-hold-audit-receive.sh
+#   （途中で切れた後の送り直しが重ならない様に、もう在る分を読み飛ばす）
+[Unit]
+Description=seed hold audit log shipping (append-only copy elsewhere)
+RequiresMountsFor=/srv/seed-hold
+AssertPathIsMountPoint=/srv/seed-hold
+
+[Service]
+Type=oneshot
+User=seedhold-ship
+Group=seedhold-ship
+ExecStart=/usr/local/lib/seed-hold/audit-ship.sh /srv/seed-hold/audit/audit.log
+StateDirectory=seed-hold-audit-ship
+StateDirectoryMode=0700
+LoadCredential=ship-key:/etc/seed-hold/ship-key
+# 通すのは送り先だけ（名を引かない。番地で書く）
+IPAddressDeny=any
+IPAddressAllow=<送り先の番地>
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+# 人のフォルダーは見せない（許可でも入れないが、重ねて）
+InaccessiblePaths=-/srv/seed-hold/people
