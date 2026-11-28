@@ -152,6 +152,8 @@ class HoldContext:
         self.active = Active()
         self.locks = PersonLocks()
         self.photo_slots = Slots()
+        # 受け口が答えた観察（人の id → 観察の名 → 答えた時。作った時も、在る観察に足した時も）。分けて送った束を一つの観察に足すため。メモリだけ
+        self.made_observations: dict[str, dict[str, float]] = {}
         self.sign = Sign(self, clock=clock)
 
     def site(self) -> tuple[str, str] | None:

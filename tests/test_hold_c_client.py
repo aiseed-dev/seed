@@ -321,3 +321,12 @@ def test_hold_401_token_word():
     with Client(URL, "", "ja", transport=tr, invite=TOKEN) as c, pytest.raises(ClientError) as e:
         c.connect_window()
     assert e.value.word == "hold_token" and e.value.status == 401
+
+
+def test_hold_photos_observation_field_only_when_given():
+    seen, tr = counting({"observation": "o1", "files": []})
+    with Client(URL, "", "ja", transport=tr, invite=TOKEN) as c:
+        c.hold_photos([("a.jpg", b"abc")])
+        c.hold_photos([("b.jpg", b"def")], None, "2026-11-05-142107")
+    assert b'name="observation"' not in seen[0].content
+    assert b'name="observation"\r\n\r\n2026-11-05-142107' in seen[1].content

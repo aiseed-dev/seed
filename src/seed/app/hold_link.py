@@ -244,15 +244,22 @@ def _set_aside(path: Path) -> None:
 
 
 def write_unsent(folder: Folder, items: list[dict]) -> None:
-    """一覧を書く（一時のファイルから置き換え）。空なら消す。"""
+    """一覧を書く（一時のファイルを盤に書き切ってから置き換え）。空なら消す。"""
     path = unsent_path(folder)
     if not items:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            f.write(json.dumps(items, ensure_ascii=False, indent=1))
+            f.flush()
+            os.fsync(f.fileno())  # 置き換える前に盤へ書き切る（電源が落ちても一覧が切れない）
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _change(folder: Folder, fn) -> None:
@@ -317,7 +324,7 @@ def send_one(app: App, folder: Folder, entry: dict) -> dict:
             continue  # 端末から無くなった物は送れない（一覧から外す）
         b = p.read_bytes()
         items.append((rel, p.name, b, hashlib.sha256(b).hexdigest()))
-    out: dict = {"sent": [], "left": [], "refused": [], "error": None, "words": False}
+    out: dict = {"sent": [], "left": [], "refused": [], "error": None, "words": False, "observation": None}
     if not items:
         return out
     record = None
@@ -332,7 +339,11 @@ def send_one(app: App, folder: Folder, entry: dict) -> dict:
             return
         try:
             with app.client() as c:
-                got = c.hold_photos([(it[1], it[2]) for it in batch], None if out["words"] else record)
+                got = c.hold_photos(
+                    [(it[1], it[2]) for it in batch],
+                    None if out["words"] else record,
+                    out["observation"],  # 分けた二つ目からの束は、先の束の観察に足す
+                )
         except ClientError as ex:
             if ex.status == 413 and len(batch) > 1:
                 mid = len(batch) // 2
@@ -345,6 +356,8 @@ def send_one(app: App, folder: Folder, entry: dict) -> dict:
                 out["left"] += [it[0] for it in batch]
             return
         out["words"] = True  # 答えが来た: 言葉は届いた（後の束には付けない）
+        if out["observation"] is None and isinstance(got.get("observation"), str):
+            out["observation"] = got["observation"]
         have = {str(f.get("sha256")) for f in got["files"] if isinstance(f, dict)}
         for rel, _name, _b, digest in batch:
             (out["sent"] if digest in have else out["left"]).append(rel)

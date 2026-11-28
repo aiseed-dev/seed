@@ -322,6 +322,7 @@ def forget_elsewhere(ctx: HoldContext, app: FastAPI | None):
 
     def forget(person: str) -> None:
         E.forget_person(ctx.settings, person)
+        ctx.made_observations.pop(person, None)
         st = app.state if app is not None else None
         oauth = getattr(st, "hold_oauth", None) if st is not None else None
         if oauth is not None and hasattr(oauth, "forget_person"):
@@ -766,9 +767,11 @@ def create_app(settings: HoldSettings | None = None, ctx: HoldContext | None = N
                         raws = [await f.read() for f in uploads]
                         record = str(form.get("record") or "")
                         language = str(form.get("language") or "")
+                        joined = form.get("observation")  # 先の束の観察の名（無くてもよい）
+                        joined = joined if isinstance(joined, str) else None
                     finally:
                         await form.close()
-                    out = await run_in_threadpool(RC.store_photos, ctx, pid, raws, record, language)
+                    out = await run_in_threadpool(RC.store_photos, ctx, pid, raws, record, language, joined)
                 finally:
                     ctx.photo_slots.give()
         except (NoFolder, RC.ReceiveError, Busy) as e:

@@ -349,10 +349,36 @@ def _decode(ctx, raw: bytes, kind: str) -> D.Decoded:
         raise ReceiveError(415, e.code, DECODE_TEXT.get(e.code, "写真を読めませんでした。")) from None
 
 
-def store_photos(ctx, person: str, photos: list[bytes], record: str = "", language: str = "") -> dict:
+OBS_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{6}\Z")  # 観察の名（observations/<名>.md）
+JOIN_LIFE = 600.0  # 分けて送った束を、先の束の観察に足せる間（秒。受け口が作ってから）
+
+
+def _join_target(ctx, person: str, folder: Path, name) -> Path | None:
+    """先の束の観察の名から、足してよい観察の道。違えば None（新しく作る。断らない）。人の錠の中で呼ぶ。
+
+    名の形が観察の名、受け口がこの人に答えた物（メモリの覚え）、答えてから JOIN_LIFE 秒の内、
+    その人のフォルダーに普通のファイルとして在る、の全部の時だけ。
+    """
+    if not isinstance(name, str) or not OBS_NAME_RE.match(name):
+        return None
+    made = ctx.made_observations.get(person, {}).get(name)
+    if made is None or time.monotonic() - made > JOIN_LIFE:
+        return None
+    path = folder / "observations" / f"{name}.md"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return path if stat.S_ISREG(st.st_mode) else None
+
+
+def store_photos(
+    ctx, person: str, photos: list[bytes], record: str = "", language: str = "", observation=None
+) -> dict:
     """写真と本人の言葉から観察を作る。{"observation": <観察の名>, "files": [{"name", "sha256", "size"}]}。
 
     files は送られた順。name はフォルダーからの相対の道。sha256 は盤に書き切った後に読み直した物。
+    observation は、先の束の答えの観察の名（大きすぎて分けて送った時）。足してよい物なら、その観察に足す。
     人のフォルダーが渡せなければ people.NoFolder、断る時は ReceiveError。呼ぶ側は ctx.active.enter の中で呼ぶ。
     """
     if not 1 <= len(photos) <= PHOTOS_MAX:
@@ -410,7 +436,8 @@ def store_photos(ctx, person: str, photos: list[bytes], record: str = "", langua
                     )
                 files[i] = {"name": rel, "sha256": got, "size": size}
                 placed.append((when, rel, d))
-            obs = _observation(ctx, w, placed, record, language)
+            target = _join_target(ctx, person, folder, observation)
+            obs = _observation(ctx, w, placed, record, language, target)
             return {"observation": Path(obs.filename).stem, "files": files}
 
         with ctx.locks.of(person):  # 同じ人の受けは一つずつ（検-091）
@@ -422,7 +449,9 @@ def store_photos(ctx, person: str, photos: list[bytes], record: str = "", langua
             t.unlink(missing_ok=True)
 
 
-def _observation(ctx, w: _Writes, placed, record: str, language: str) -> R.Observation:
+def _observation(
+    ctx, w: _Writes, placed, record: str, language: str, target: Path | None = None
+) -> R.Observation:
     """観察の骨（写真、場所、本人の言葉）。同じ名の観察が在れば写真と言葉を足す。読みは呼ばない（24）。
 
     場所は Decoded の座標から photos.location で（Pillow を使わない）。在る観察に足す時は、在る場所を保つ
@@ -441,8 +470,9 @@ def _observation(ctx, w: _Writes, placed, record: str, language: str) -> R.Obser
     infos = [PhotoInfo(d.lat, d.lon, d.taken) for _, _, d in sorted(placed, key=lambda x: x[0])]
     lg = lang.normalize(language) or lang.FALLBACK
     obs = R.Observation(date=first.strftime("%Y-%m-%d"), time=first.strftime("%H:%M:%S"), language=lg)
-    path = f.observation_path(obs)
-    if os.path.lexists(path):
+    path = target or f.observation_path(obs)
+    new = not os.path.lexists(path)
+    if not new:
         if path.is_symlink():
             raise ReceiveError(409, "folder", "フォルダーの形が違います。預かる人に知らせてください。")
         obs = R.Observation.read(path)
@@ -458,6 +488,12 @@ def _observation(ctx, w: _Writes, placed, record: str, language: str) -> R.Obser
             obs.say(x.key, x.text)
             have.add((x.key, x.text))
     w.put(path, _tmp_file(ctx.settings.tmp_dir, obs.render().encode("utf-8")))
+    # 受け口が答えた観察を覚える（作った時も、在る観察に足した時も。分けて送った次の束が足せる様に）
+    mine = ctx.made_observations.setdefault(w.person, {})
+    now = time.monotonic()
+    for k in [k for k, t in mine.items() if now - t > JOIN_LIFE]:
+        del mine[k]
+    mine[Path(obs.filename).stem] = now
     return obs
 
 

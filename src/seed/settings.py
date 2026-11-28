@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sys
 import tomllib
@@ -393,7 +394,8 @@ def load(
             file=sys.stderr,
         )
     raw_invite = s.__dict__.get("_invite", "")
-    if raw_invite and not s.invite_url and "invite" not in s.kept_inline:
+    bound_old = bool(raw_invite) and not s.invite_url and "invite" not in s.kept_inline
+    if bound_old:
         # 古い形（組の URL の欄が無い）: その時の server_url と組にして、一度だけ書き戻す（検-093）
         s.invite_url, changed = s.server_url.rstrip("/"), True
     if not s.token:
@@ -408,4 +410,28 @@ def load(
         changed = True
     if changed and create:
         s.save(path)
+    elif bound_old and s.credentials.exists() and "invite" in cred:
+        # 作らない読み方（seed home、seed mcp）でも、在る置き場は一度だけ新しい形に（ほかの欄は変えない）
+        add_invite_url(s.credentials, s.invite_url)
     return s
+
+
+def add_invite_url(path: Path, url: str) -> None:
+    """在る credentials.toml の頭に invite_url の一行だけを足す（ほかの行はそのまま。600 で置き換え）。
+
+    頭に足すのは、表（[...]）の後ろに書くとその表の欄になるため。足した後に読めなければ書かない。
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return
+    line = f"invite_url = {_toml_str(url)}{' ' * 10}# {CREDENTIAL_COMMENTS['invite_url']}"
+    # 空の invite_url の行が在れば、その行を替える（二つ書くと読めなくなる）
+    new, n = re.subn(r"(?m)^invite_url\s*=.*$", lambda m: line, text, count=1)
+    if not n:
+        new = f"{line}\n{text}"
+    try:
+        tomllib.loads(new)
+    except tomllib.TOMLDecodeError:
+        return
+    write_secret(Path(path), new)

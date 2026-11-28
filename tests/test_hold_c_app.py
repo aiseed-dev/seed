@@ -898,3 +898,73 @@ def test_a_stuck_head_does_not_stop_the_rest(signed, hold, tmp_path, monkeypatch
         "2026-11-09-090000"
     ]  # 先頭は残り、後ろは送った
     assert app.t("hold_sent", n=1) in said(app)
+
+
+def test_split_bundles_after_the_first_name_its_observation(signed, hold, tmp_path, monkeypatch):
+    app = signed
+    shots = [make_jpeg(tmp_path / "in" / f"IMG_{i}.jpg", taken=f"2026:11:05 14:2{i}:00") for i in (1, 2, 3)]
+
+    def capped(r, real):
+        if r.url.path == "/api/photos" and len(photo_parts(r)) > 1:
+            return httpx.Response(413, json={"error": "too_large"})
+        return real(r)
+
+    answer(monkeypatch, capped)
+    run(talk.send(app, "", shots))
+    ok = [r for r in hold.calls if r.url.path == "/api/photos" and len(photo_parts(r)) == 1]
+    assert len(ok) == 3
+    assert b'name="observation"' not in ok[0].content  # 初めの束には付けない
+    assert all(b'name="observation"\r\n\r\n2026-11-05-142107' in r.content for r in ok[1:])
+    assert hold_link.unsent(app.folder) == []
+
+
+def test_the_list_is_written_through_to_disk_before_it_replaces(app, monkeypatch):
+    import os
+
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(hold_link.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(
+        hold_link.os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1]
+    )
+    hold_link.add_unsent(app.folder, "obs-1", ["photos/a.jpg"])
+    assert events == ["fsync", "replace"]
+    assert hold_link.unsent(app.folder)[0]["obs"] == "obs-1"
+    assert not list(hold_link.unsent_path(app.folder).parent.glob("*.tmp"))
+
+
+def test_old_invite_is_moved_even_when_reading_without_create(seedfolder, credentials_in_tmp):
+    """seed home・seed mcp の読み方（create=False）でも、在る置き場は一度だけ新しい形に。ほかの欄は変えない。"""
+    settings_mod.load(seedfolder)  # 一度作る（seed.toml と credentials.toml）
+    credentials_in_tmp.write_text(
+        '# 手で書いた\ntoken = "tok-1"\ninvite = "old-0001"\nmeta_key = "m-1"\nextra = "x"\n',
+        encoding="utf-8",
+    )
+    st = settings_mod.load(seedfolder, create=False)
+    assert st.invite == "old-0001"
+    after = creds(credentials_in_tmp)
+    assert after["invite_url"] == st.server_url
+    assert {k: v for k, v in after.items() if k != "invite_url"} == {
+        "token": "tok-1",
+        "invite": "old-0001",
+        "meta_key": "m-1",
+        "extra": "x",
+    }
+    assert "# 手で書いた" in credentials_in_tmp.read_text(encoding="utf-8")
+    assert oct(credentials_in_tmp.stat().st_mode & 0o777) == "0o600"
+    before = credentials_in_tmp.read_text(encoding="utf-8")
+    settings_mod.load(seedfolder, create=False)
+    assert credentials_in_tmp.read_text(encoding="utf-8") == before  # 一度だけ
+
+
+def test_reading_without_create_never_makes_a_credentials_file(tmp_path, monkeypatch, credentials_in_tmp):
+    folder = tmp_path / "nothing-yet"
+    settings_mod.load(folder, create=False)
+    assert not credentials_in_tmp.exists()
+
+
+def test_an_empty_invite_url_line_is_replaced_not_doubled(seedfolder, credentials_in_tmp):
+    settings_mod.load(seedfolder)
+    credentials_in_tmp.write_text('token = "tok-1"\ninvite = "old-0001"\ninvite_url = ""\n', encoding="utf-8")
+    st = settings_mod.load(seedfolder, create=False)
+    assert creds(credentials_in_tmp)["invite_url"] == st.server_url

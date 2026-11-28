@@ -392,7 +392,12 @@ class Client:
             raise ClientError("server_bad_answer", "the server's answer could not be read")
         return data
 
-    def hold_photos(self, photos: list[tuple[str, bytes]], record: str | list[Line] | None = None) -> dict:
+    def hold_photos(
+        self,
+        photos: list[tuple[str, bytes]],
+        record: str | list[Line] | None = None,
+        observation: str | None = None,
+    ) -> dict:
         """写真（縮めない元）と本人の言葉の行を預かりへ（POST /api/photos。読みは呼ばない。§5.27 の 24、26）。
 
         photos は (名, 中身) の並び。{observation, files: [{name, sha256, size}]} を返す。files の sha256 は、
@@ -403,12 +408,15 @@ class Client:
             raise ClientError("no_photos", "no photos to send")
         files = [("photos", (name, b, "image/jpeg")) for name, b in photos]
         text = _as_text(record)
+        form = {"record": text} if text else {}
+        if observation:  # 413 で分けた二つ目からの束: 先の束の観察に足す（無くてもよい欄）
+            form["observation"] = observation
         data = self._json(
             self._call(
                 "POST",
                 "/api/photos",
                 files=files,
-                data={"record": text} if text else {},
+                data=form,
                 headers=self._bearer(),
                 timeout=VIDEO_TIMEOUT,
             )
