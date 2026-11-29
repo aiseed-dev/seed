@@ -5,34 +5,26 @@
 # 置く前に（root）:
 #   useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin seedhold
 #   groupadd --system seedhold-ship（記録を外へ送る役の組。seed-hold-audit-ship.service）
-#   /srv/seed-hold は LUKS（dm-crypt）で暗号化した区画の mount の点。fscrypt（フォルダーごとの暗号化）は
-#   mount の点にならず、下の AssertPathIsMountPoint と AssertPathIsEncrypted に合わないので取らない（検-097 の 2）。下の盤の側のフォルダー（mount していない時に
-#   見える物）は root の物で 755、誰も書けない形にする（開かずに起きても、暗号化していない盤に書けない）
-#   区画を開いて mount した後の根: 持ち主 seedhold、組 seedhold-ship、許可 710（送る役は通れるが、中の一覧は読めない）。
+#   /srv/seed-hold は root のファイルシステムの上の普通のフォルダー。ディスクは暗号化しない（11-29。試しで無料の間。料金を受け取る段で考え直す。設計書 §5.27 の「置き場と控え」）。
+#   ディスクの暗号化が守るのは、電源を切った機械を盗まれた時と捨てたディスクだけで、動いている間は開いているので
+#   ネットワークから入られた時の守りにならない。鍵を無くすと記録が全部読めなくなり、その方が盗まれるより起きやすい。
+#   壊れたディスクは捨てる前に物として壊す。
+#   根は root が作る:
+#     install -d -o seedhold -g seedhold-ship -m 710 /srv/seed-hold
+#   持ち主 seedhold、組 seedhold-ship、許可 710（送る役は通れるが、中の一覧は読めない）。
 #   people/ と tmp/ は seed hold が 700 で作る。記録の置き場 audit/ は root が作る（検-107 の 5）:
 #     install -d -o seedhold -g seedhold-ship -m 2750 /srv/seed-hold/audit
 #     setfacl -d -m g:seedhold-ship:r /srv/seed-hold/audit
 #   （既定の ACL が在るフォルダーでは UMask が効かないので、seed hold が後から作る記録のファイルも、送る役の組が読める）
 #   dev が合言葉無しの sudo を持たない事（`sudo -n true` が断られる）、dev が seedhold にも root にもなれない事、
 #   dev が caddy の組に入っていない事（下の socket の置き場を開けるのは caddy の組だけ）を確かめる
-# 置いたら: systemctl daemon-reload、区画を開いて mount してから systemctl start seed-hold
-# enable するなら、/etc/fstab に区画の行を noauto で置く（RequiresMountsFor が待つ mount の単位が出来る）。
-# 立ち上げの時は、区画が開いていないので起きずに止まる（下の AssertPathIsMountPoint）。開いてから start する
+# 置いたら: systemctl daemon-reload の後 systemctl start seed-hold（enable してよい）
 [Unit]
 Description=seed hold (records kept for other people)
-# 暗号化した区画（/srv/seed-hold）が開いて mount されるまで起きない。区画は立ち上げの時に作者が手で開く
-# （盤を抜かれても読めない）。
-# RequiresMountsFor は、その道に要る mount の単位（/etc/fstab の行か .mount のファイル）に Requires と After を足す物。
-# 単位が無い時の事は文書に書いていない（手で開いて mount する形では、待つ物が無く起きると読める。検-097 の 2）。AssertPathIsMountPoint は、道が mount の点でなければ
-# 起こす仕事を誤りで止める（systemd.unit の Assert…=。Condition…= は黙って飛ばすので、Assert にする）。
+# 置き場（/srv/seed-hold）が無ければ起こす仕事を誤りで止める（seed hold は根を作らない。settings.py の make_dirs）。
+# systemd.unit の Assert…=。Condition…= は黙って飛ばすので、Assert にする。
 # 文書: https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html
-RequiresMountsFor=/srv/seed-hold
-AssertPathIsMountPoint=/srv/seed-hold
-# その mount の下の盤が dm-crypt/LUKS である事も見る（systemd.unit の ConditionPathIsEncrypted=、246 から。
-# Assert の形も同じ）。効かない所: 見るのは盤の暗号化だけで、ext4 のフォルダーごとの暗号化は見ない。
-# loop の盤の上なら、loop より上の暗号化だけを見る。機械の盤の全体が LUKS なら、開いていない時の
-# /srv/seed-hold（全体の盤の上のフォルダー）も通るので、上の AssertPathIsMountPoint と組で使う
-AssertPathIsEncrypted=/srv/seed-hold
+AssertPathIsDirectory=/srv/seed-hold
 # 写真と動画を解くサービス（seed-hold-decode.socket）。無くても起きるが、写真の受けは断る
 Wants=seed-hold-decode.socket
 After=seed-hold-decode.socket
@@ -48,14 +40,14 @@ UMask=0077
 # 持ち主は root、許可 755。seedhold は読むだけ
 WorkingDirectory=/opt/seed-hold
 
-# 置き場（暗号化した区画）、預かりの名、解く側の socket、記録（§5.27 の 31。区画の中の audit/。送る役の組が読める）
+# 置き場、預かりの名、解く側の socket、記録（§5.27 の 31。置き場の中の audit/。送る役の組が読める）
 Environment=SEED_HOLD_ROOT=/srv/seed-hold
 Environment=SEED_HOLD_URL=https://<預かりの名>
 Environment=SEED_HOLD_DECODER=/run/seed-hold-decode/decode.sock
 Environment=SEED_AUDIT=/srv/seed-hold/audit/audit.log
 # 預かりの機械では Claude を動かさない（§5.27 の 24）。無い道に固定し、local の呼びが必ず誤りになる様に
 Environment=SEED_CLAUDE=/nonexistent/seed-hold-runs-no-claude
-# 一時の置き場も暗号化した区画の中（§5.27 の 23）。受けの途中の本文（multipart の写し）がここに書かれる
+# 一時の置き場も置き場の中（§5.27 の 23）。受けの途中の本文（multipart の写し）がここに書かれる
 Environment=TMPDIR=/srv/seed-hold/tmp
 # 記録の署名の鍵（root 600）。systemd がこのサービスにだけ $CREDENTIALS_DIRECTORY の下に渡す（seed.service と同じ形）
 LoadCredential=kagi-log-key:/etc/seed-hold/log-key

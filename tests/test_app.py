@@ -667,9 +667,9 @@ def test_photos_screen_and_viewer_actions(app, seedfolder, tmp_path):
     obs = Observation.read(path)
     assert obs.record[-1] == H.chosen_line("142107", "ja") and H.today(obs)[0] == A
     # 外す: 二度押し。消さずに photos/removed/ へ移す。「戻す」で戻る
-    got["この写真を外す"].on_click(None)
+    run(got["この写真を外す"].on_click(None))
     assert (seedfolder / A).exists()
-    buttons(dialog)["本当に外す"].on_click(None)
+    run(buttons(dialog)["本当に外す"].on_click(None))  # 閉じ終わってから作り直す
     assert not (seedfolder / A).exists() and (seedfolder / "photos/removed/2026-11-05/142107.jpg").exists()
     assert Observation.read(path).photos == [B]
     snack = app.page.dialogs[-1]
@@ -1078,7 +1078,7 @@ def test_settings_form_saves_url_invite_and_route(app, seedfolder, monkeypatch):
     assert url.value == "http://192.0.2.5:8800"
     invite.value = " 483 271 "
     save = dlg.actions[-1]
-    save.on_click(None)
+    run(save.on_click(None))
     assert app.settings.server_url == "http://192.0.2.5:8800"
     assert app.settings.invite == "483271" and app.settings.read == "server"
     assert invite.value == "" and key.value == ""  # 値を部品に残さない

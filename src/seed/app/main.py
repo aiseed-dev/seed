@@ -276,18 +276,24 @@ class App:
         cur = fl.get(fl.current) if fl.current else None
         return str(cur.path) if cur else None
 
-    async def close_dialogs(self, wait: float = 2.0) -> None:
-        """開いている下の板と窓を閉じ、閉じ終わった（dismiss が返った）のを待つ。開き直す前に呼ぶ。
+    async def close_dialogs(self, wait: float = 2.0, upto: ft.DialogControl | None = None) -> None:
+        """開いている下の板と窓を閉じ、閉じ終わった（dismiss が返った）のを待つ。開き直す前と、窓を閉じて画面を
+        作り直す前（保存の後、許しの答えの後など）に呼ぶ。
 
         板と窓は今の画面（view）の中で描かれ、閉じる時に要る物もそこに持つ。閉じ終わる前に画面を作り直すと、
-        板が残ったままになり、後から閉じても消えない（ブラウザで、ID を足した後に窓が残った）。
-        返らない時も wait 秒で先へ進む。
+        板が残ったままになり、後から閉じても消えない（ブラウザで、ID を足した後と、歯車で保存した後に窓が残った）。
+        upto を渡すと、その窓（と、その上に出た一言の帯など）までを閉じ、下の窓は残す（写真の窓の上に出た許しの窓）。
+        upto がもう閉じていれば何もしない。返らない時も wait 秒で先へ進む。
         """
+        if upto is not None and not upto.open:
+            return
         gone: list[asyncio.Event] = []
         while (d := self.page.pop_dialog()) is not None:
             ev = asyncio.Event()
             gone.append(ev)
             d.on_dismiss = _then_set(d.on_dismiss, ev)
+            if d is upto:
+                break
         if gone:
             try:
                 await asyncio.wait_for(asyncio.gather(*(ev.wait() for ev in gone)), wait)

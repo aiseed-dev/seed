@@ -26,6 +26,7 @@ IDS_DIR = "ids"  # 足した ID の置き場（ids.toml の隣）
 ID_RE = re.compile(r"^[a-z0-9]{8,32}$")  # 道に使うので、アプリが作る形だけ
 FIELDS_FILE = "fields.toml"
 CREDENTIALS_FILE = "credentials.toml"
+CONSENT_FILE = "consent.toml"  # 外の AI に送ってよいかの答え（設計書 §5.30 の 1）。秘密ではない
 _TOLD: set[Path] = set()  # 読めないと知らせた一覧
 _ADDING: set[str] = set()  # 足している最中の番号（一覧に入る前に秘密を置くので、外した ID と見なさない）
 
@@ -357,6 +358,11 @@ def credentials_file(ident: str) -> Path:
     return Path(env).expanduser() if env else dir_for(ident) / CREDENTIALS_FILE
 
 
+def consent_file(ident: str) -> Path:
+    """その ID の、外の AI に送ってよいかの答え（設計書 §5.30 の 1）。SEED_CREDENTIALS が在っても ID ごと。"""
+    return dir_for(ident) / CONSENT_FILE
+
+
 def fields_file(ident: str) -> Path:
     """その ID の畑の一覧。SEED_FIELDS が在れば、どの ID でもそれ。"""
     env = os.environ.get("SEED_FIELDS")  # fields.ENV_FIELDS（fields は ids を読むので、ここでは読まない）
@@ -545,6 +551,10 @@ def remove(ident: str) -> None:
     if got.is_first(ident):
         raise ValueError("初めの ID は外せない")
     (dir_of(got, ident) / CREDENTIALS_FILE).unlink(missing_ok=True)
+    try:  # 送ってよいかの答えも消す（秘密ではないので、消せなくても一覧から外す）
+        (dir_of(got, ident) / CONSENT_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
 
     def put(fresh: Ids):
         it = fresh.get(ident)

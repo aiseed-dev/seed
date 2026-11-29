@@ -244,11 +244,31 @@ async def open_login(app: App) -> str:
         return ""
     say(app, app.t("hold_login", url=url) + "\n" + app.t("hold_login_mark", mark=login_mark_of(app)))
     app.refresh()
-    try:
-        await app.page.launch_url(url)
-    except Exception as ex:  # noqa: BLE001  開けない端末（PC の窓の一部、テストの偽物）では URL を見せるだけ
-        log.info("launch_url: %s", type(ex).__name__)
+    await launch(app, url)  # 開けない端末（PC の窓の一部、テストの偽物）では、話すに出した URL を見せるだけ
     return url
+
+
+async def launch(app: App, url: str) -> bool:
+    """ブラウザーで url を開く。開けたか。
+
+    Flet 1.1 の Page には launch_url が無く、UrlLauncher で開く（page.launch_url の在る古い形と偽物はそれで）。
+    """
+    try:
+        old = getattr(app.page, "launch_url", None)
+        if old is not None:
+            await old(url)
+        else:
+            await ft.UrlLauncher().launch_url(url)
+        return True
+    except Exception as ex:  # noqa: BLE001  開けない端末（PC の窓の一部、テストの偽物）
+        log.info("launch_url: %s", type(ex).__name__)
+        return False
+
+
+def me_url(app: App) -> str:
+    """その預かりの本人の頁（<server>/me。持ち出す、口座を消す。設計書 §5.30 の 3）。https でなければ空。"""
+    server = app.settings.server
+    return f"{server.rstrip('/')}/me" if client.hold_url_ok(server) else ""
 
 
 async def server_changed(app: App) -> None:

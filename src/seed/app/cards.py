@@ -623,23 +623,20 @@ def project_sheet(app: App) -> ft.BottomSheet:
     fl = fields_mod.load_fields(app.fields_file)  # この窓の ID の畑の一覧（検-120）
     now = app.project_name
 
-    def close() -> None:
-        app.page.pop_dialog()
-
     def switch(name: str):
         async def h(e) -> None:
-            close()
+            await app.close_dialogs()  # 閉じ終わってから描き直す（開いたまま作り直すと板が残る）
             await app.switch_field(name)
 
         return h
 
     async def pick(e) -> None:
-        close()
+        await app.close_dialogs()
         await app.pick_folder()
 
     def choose(name: str):
         async def h(e) -> None:
-            close()
+            await app.close_dialogs()
             await app.choose_field(name)
 
         return h

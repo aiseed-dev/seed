@@ -9,18 +9,34 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING
 
 import flet as ft
 
 from seed import client, local
-from seed.app import capture, hold_link, pc_rows, theme
-from seed.app.strings import error_text
+from seed.app import capture, consent, hold_link, pc_rows, theme
+from seed.app.strings import PRIVACY_URL, error_text
 
 if TYPE_CHECKING:
     from .main import App
 
+log = logging.getLogger("seed.app.settings_form")
+
 KEY_MIN, KEY_MAX = 20, 400
+
+
+async def open_page(app: App, url: str, status: ft.Text) -> bool:
+    """頁をブラウザーで開く。開けない端末では、歯車と話すに URL を出す（hold_link.open_login と同じ形）。"""
+    if await hold_link.launch(app, url):
+        return True
+    from seed.app.talk import say
+
+    line = app.t("form_open_url", url=url)
+    status.value = line
+    say(app, line)
+    app.page.update()
+    return False
 
 
 def route_choices(app: App) -> list[str]:
@@ -168,6 +184,10 @@ def open_form(app: App) -> None:
     def close(e=None) -> None:
         app.page.pop_dialog()
 
+    async def closed() -> None:
+        """窓を閉じ、閉じ終わってから戻る。この後に画面を作り直す（先に作り直すと窓が残る。App.close_dialogs）。"""
+        await app.close_dialogs(upto=dialog)  # dialog は下で作る歯車の窓
+
     async def save_claim(typed: str, url_v: str, key_v: str, read_v: str | None) -> None:
         st = app.settings
         kind, got = await asyncio.to_thread(claim_pickup, hold_link.Pinned(app, st), url_v, typed)
@@ -188,7 +208,7 @@ def open_form(app: App) -> None:
             return
         apply(app, url_v, got["token"] if kind == "ok" else typed, key_v, read_v)
         key.value = ""
-        close()
+        await closed()
         app.toast(pickup_line(app, got) if kind == "ok" else t("form_saved"))
         app.refresh()
         if kind == "ok" and hold_link.on_hold(
@@ -196,7 +216,7 @@ def open_form(app: App) -> None:
         ):  # 入り直しが通った: 残っている写真を一度送り直す（検-110）
             app.page.run_task(hold_link.resend, app)
 
-    def save(e) -> None:
+    async def save(e) -> None:
         bad = check(url.value or "", invite.value or "", key.value or "")
         if bad:
             status.value = "\n".join(t(b) for b in bad)
@@ -213,7 +233,7 @@ def open_form(app: App) -> None:
         changed = bool(new_url) and new_url != s.server_url
         apply(app, url.value or "", invite.value or "", key.value or "", read.value)
         invite.value = key.value = ""  # 値を部品に残さない
-        close()
+        await closed()
         app.toast(t("form_saved"))
         app.refresh()
         if changed:  # 新しいサーバーが預かりなら、入る頁を開く（設計書 §5.27 の 13）
@@ -241,8 +261,32 @@ def open_form(app: App) -> None:
     async def setup(e) -> None:  # 準備の画面（設計書 §5.19）。「今はしない」を押した後もここから開ける
         from seed.app import setup as setup_view
 
-        close()
+        await closed()  # 閉じ終わってから準備の画面へ
         await setup_view.open_setup(app)
+
+    async def open_me(e) -> None:  # 預かりの本人の頁: 持ち出す・口座を消す（設計書 §5.30 の 3）
+        url = hold_link.me_url(app)
+        if not url:
+            status.value = t("hold_me_not_https")
+            app.page.update()
+            return
+        await open_page(app, url, status)
+
+    async def login(e) -> None:  # 入る頁を開く。話すに URL を出して作り直すので、先に歯車を閉じ終える
+        await closed()
+        await hold_link.open_login(app)
+
+    async def privacy(e) -> None:  # プライバシーの頁（設計書 §5.30 の 2）
+        await open_page(app, PRIVACY_URL, status)
+
+    # 外の AI に送ってよいかの答えと「取り消す」（設計書 §5.30 の 1）
+    ai_box = ft.Column(spacing=4, tight=True)
+
+    def ai_redraw() -> None:
+        ai_box.controls = consent.rows(app, ai_redraw)
+        app.page.update()
+
+    ai_box.controls = consent.rows(app, ai_redraw)
 
     body: list[ft.Control] = [
         ft.TextButton(t("form_setup"), icon=ft.Icons.CHECKLIST, on_click=setup),
@@ -252,9 +296,9 @@ def open_form(app: App) -> None:
         invite,
         *(
             [
-                ft.TextButton(
-                    t("hold_login_button"), on_click=lambda e: app.page.run_task(hold_link.open_login, app)
-                )
+                ft.TextButton(t("hold_login_button"), on_click=login),
+                ft.TextButton(t("form_hold_me"), icon=ft.Icons.MANAGE_ACCOUNTS_OUTLINED, on_click=open_me),
+                theme.muted(t("form_hold_me_note")),
             ]
             if hold_link.on_hold(app)
             else []
@@ -267,22 +311,26 @@ def open_form(app: App) -> None:
     ]
     if s.anthropic_key:
         body.append(remover)
+    body += [
+        theme.subheading(t("form_ai_title")),
+        ai_box,
+        ft.TextButton(t("form_privacy"), icon=ft.Icons.PRIVACY_TIP_OUTLINED, on_click=privacy),
+    ]
     if pc_rows.shown(app):  # PC のアプリだけ: スマートフォンから写真を受ける、新しくする（設計書 §5.19）
         body += pc_rows.section(app)
     body.append(status)
-    app.page.show_dialog(
-        ft.AlertDialog(
-            title=ft.Text(t("nav_settings")),
-            content=ft.Column(
-                body,
-                tight=True,
-                spacing=10,
-                width=min(420, theme.fit_width(getattr(app.page, "width", None)) - 48),
-            ),
-            actions=[
-                ft.TextButton(t("form_close"), on_click=close),
-                ft.FilledButton(t("form_save"), on_click=save),
-            ],
-            scrollable=True,
-        )
+    dialog = ft.AlertDialog(
+        title=ft.Text(t("nav_settings")),
+        content=ft.Column(
+            body,
+            tight=True,
+            spacing=10,
+            width=min(420, theme.fit_width(getattr(app.page, "width", None)) - 48),
+        ),
+        actions=[
+            ft.TextButton(t("form_close"), on_click=close),
+            ft.FilledButton(t("form_save"), on_click=save),
+        ],
+        scrollable=True,
     )
+    app.page.show_dialog(dialog)

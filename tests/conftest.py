@@ -77,3 +77,11 @@ def no_installed_claude(monkeypatch):
     monkeypatch.delenv(ready.ENV_PREVIEW, raising=False)
     monkeypatch.delenv(ready.ENV_PC_PREVIEW, raising=False)
     monkeypatch.delenv("SEED_NEXT_PREVIEW", raising=False)  # 話すの例の見本（talk.ENV_NEXT_PREVIEW）
+
+
+@pytest.fixture(autouse=True)
+def ai_send_allowed(monkeypatch):
+    """外の AI に送る前の許し（設計書 §5.30 の 1）は、許した事にする。許しを試すテスト（test_consent.py）は上書きする。"""
+    from seed.app import consent
+
+    monkeypatch.setattr(consent, "answer_of", lambda ident, to: consent.YES)

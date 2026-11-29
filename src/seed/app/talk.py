@@ -41,7 +41,7 @@ from seed import album, client, direct, land, local, loose, photos
 from seed import handbook as HB
 from seed import highlights as H
 from seed import prompts as P
-from seed.app import capture, cards, hold_link, photo, theme
+from seed.app import capture, cards, consent, hold_link, photo, theme
 from seed.app.strings import error_text
 from seed.app.strings import s as s_text_of
 from seed.cli import package_skill, public_photos, read_local, read_on_server, read_with_key
@@ -256,6 +256,8 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
         say(app, app.t("handbook_problem", why=hb.problem))
     if via == "server" and not hb.default:  # サーバーはサーバーの手引き（自然農法）で読む（設計書 §5.21）
         say(app, app.t("handbook_server", default=HB.DEFAULT.place_word(app.lang)))
+    if not await consent.claude_ok(app, via):  # 外の AI に送る前の許し（設計書 §5.30 の 1）
+        return False
     try:
         if via == "local":
             await asyncio.to_thread(read_local, app.settings, app.folder, obs)
@@ -376,6 +378,12 @@ async def send_words(app: App, text: str) -> None:
         say(app, (app.t("hold_words_kept") + "\n" if kept else "") + app.t("hold_talk"))
         return
     if via in ("key", "server"):
+        # 外の AI に送る前の許し（設計書 §5.30 の 1）。送らない時は、言葉を一番新しい観察に残す
+        def keep() -> bool:
+            return last_name(app) is not None and note_words(app, text)
+
+        if not await consent.claude_ok(app, via, keep):
+            return
         # プロジェクト全体では、今は一つ目の畑で（talk_whole_pick の一文を入力の上に出す）
         await talk_direct(app.for_field(app.fields[0]) if app.whole else app, text, via)
         return
@@ -1124,6 +1132,8 @@ def pending_controls(app: App, pending: dict) -> list[ft.Control]:
         me.append(words_text(pending["text"]))
     if me:
         out.append(me_bubble(app, me))
+    if pending.get("asking"):  # 外の AI に送ってよいかを窓で聞いている間は、回る印を出さない（consent.ask）
+        return out
     word = pending.get("word") or ("talk_reading" if pending.get("photos") else "talk_thinking")
     row: list[ft.Control] = [ft.ProgressRing(width=18, height=18, stroke_width=2), theme.muted(app.t(word))]
     stop = app.state.get("talk_stop")
@@ -1494,6 +1504,8 @@ async def name_latest(app: App) -> None:
     via = "local" if identify.available() else "server"
     if via == "server" and not app.settings.invite:
         ask_invite(app)
+        return
+    if not await consent.plant_ok(app, via):  # 外の AI に送る前の許し（設計書 §5.30 の 1）
         return
     app.state["pending"] = {"text": "", "photos": []}
     app.refresh()

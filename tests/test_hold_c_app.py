@@ -186,7 +186,7 @@ def test_settings_form_claims_on_a_hold(app, hold):
     assert app.t("hold_login_button") in texts(dlg.content)
     _url, invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
     invite.value = CODE
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "save_claim")
     run(fn(*args))
     assert app.settings.invite == TOKEN and hold_link.device_of(app) == ""
@@ -199,7 +199,7 @@ def test_changing_the_server_to_a_hold_opens_the_login(app, hold):
     dlg = app.page.dialogs[-1]
     url, _invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
     url.value = URL
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "server_changed")
     run(fn(*args))
     assert hold_link.device_of(app) and "/login?d=" in said(app)[-1]
@@ -491,7 +491,7 @@ def test_changing_the_server_in_the_form_drops_the_old_token(app, hold):
     dlg = app.page.dialogs[-1]
     url, _invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
     url.value = URL
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert app.settings.invite == ""
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "server_changed")
     run(fn(*args))
@@ -505,7 +505,7 @@ def test_same_save_with_a_new_code_keeps_the_new_code(app, hold):
     dlg = app.page.dialogs[-1]
     url, invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
     url.value, invite.value = "https://other.example", "new-invite-0001"
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert app.settings.invite == "new-invite-0001"
 
 

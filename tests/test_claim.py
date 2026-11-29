@@ -190,7 +190,7 @@ def form(app):
 def test_settings_form_claims_and_stores_the_token(app, server):
     dlg, invite = form(app)
     invite.value = "1234-5678"
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert invite.value == ""  # 値を部品に残さない
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "save_claim")
     run(fn(*args))
@@ -198,11 +198,30 @@ def test_settings_form_claims_and_stores_the_token(app, server):
     assert all(CODE not in u for _, u, _ in server.calls)
 
 
+def test_settings_form_claim_closes_before_the_screen_is_rebuilt(app, server):
+    """替えが通った後も、歯車の窓が閉じ終わってから作り直す（先に作り直すと Web で窓が残る）。"""
+    dlg, invite = form(app)
+    invite.value = CODE
+    run(dlg.actions[-1].on_click(None))
+    fn, args = next(q for q in app.page.queued if q[0].__name__ == "save_claim")
+    seen: list = []
+    real = app.refresh
+
+    def refresh() -> None:
+        seen.append(dlg in app.page.shown)
+        real()
+
+    app.refresh = refresh
+    run(fn(*args))
+    assert app.settings.invite == TOKEN
+    assert seen == [False] and dlg not in app.page.shown and app.page.stuck == []
+
+
 def test_settings_form_rejected_saves_nothing(app, server):
     server.box["answer"] = (403, {"error": "claim_rejected"})
     dlg, invite = form(app)
     invite.value = CODE
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "save_claim")
     run(fn(*args))
     assert not app.settings.invite
@@ -211,7 +230,7 @@ def test_settings_form_rejected_saves_nothing(app, server):
 def test_settings_form_six_digits_is_saved_as_before(app, server):
     dlg, invite = form(app)
     invite.value = "483 271"
-    dlg.actions[-1].on_click(None)
+    run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert (
         app.settings.invite == "483271"
         and server.calls == []

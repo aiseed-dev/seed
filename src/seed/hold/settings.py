@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-ENV_ROOT = "SEED_HOLD_ROOT"  # 例 /srv/seed-hold（暗号化した区画）
+ENV_ROOT = "SEED_HOLD_ROOT"  # 例 /srv/seed-hold（置き場）
 ENV_URL = "SEED_HOLD_URL"  # 例 https://hold.aiseed.dev（パスキーの名と元、/mcp の URL の元）
 ENV_QUOTA = "SEED_HOLD_QUOTA_BYTES"
 ENV_FLOOR = "SEED_HOLD_DISK_FLOOR_BYTES"
@@ -20,7 +20,7 @@ ENV_AUDIT = "SEED_AUDIT"
 
 GB = 1024**3
 QUOTA_BYTES = 5 * GB  # 人ごとの置ける量の既定（§5.27 の「まだ決めていない事」。写真で数千枚）
-DISK_FLOOR_BYTES = 2 * GB  # 盤の空きの下限の既定。切ったら全部の人の受けを断る（§5.27 の 23）
+DISK_FLOOR_BYTES = 2 * GB  # ディスクの空きの下限の既定。切ったら全部の人の受けを断る（§5.27 の 23）
 
 
 class HoldSettingsError(ValueError):
@@ -96,11 +96,11 @@ class HoldSettings:
 
     @property
     def tmp_dir(self) -> Path:
-        """一時の置き場。暗号化した区画（root）の中（§5.27 の 23。systemd の PrivateTmp の /tmp は使わない）。"""
+        """一時の置き場。置き場（root）の中（§5.27 の 23。systemd の PrivateTmp の /tmp は使わない）。"""
         return self.root / "tmp"
 
     def make_dirs(self) -> None:
-        """people/ と tmp/ を 700 で作る（在れば許可を 700 に直す）。root は作らない（区画を開くのは人の手）。
+        """people/ と tmp/ を 700 で作る（在れば許可を 700 に直す）。root は作らない（根は root の利用者が置く時に作る）。
 
         root が無ければ HoldSettingsError。people/ か tmp/ が link なら断る（外を指させない）。
         """

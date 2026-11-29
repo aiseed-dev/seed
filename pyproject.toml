@@ -61,6 +61,7 @@ dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "
 [tool.flet.ios.info]
 NSCameraUsageDescription = "畑の写真を撮ります。"
 NSLocationWhenInUseUsageDescription = "撮った所を写真に書き込みます。"
+ITSAppUsesNonExemptEncryption = false  # 使う暗号は HTTPS とパスキーだけ（設計書 §5.30 の 5）
 
 [tool.flet.android]
 dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "pillow", "httpx", "pyyaml"]

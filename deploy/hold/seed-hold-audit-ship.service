@@ -6,7 +6,7 @@
 # （IPAddressDeny=any）ので、送るのはこの別の単位で、通すのは送り先の番地だけ。
 # 置く前に（root）:
 #   useradd --system --gid seedhold-ship --home-dir /nonexistent --shell /usr/sbin/nologin seedhold-ship
-#   記録の置き場は区画の中の /srv/seed-hold/audit（seedhold が書き、seedhold-ship の組が読む。根は 710 で、
+#   記録の置き場は /srv/seed-hold/audit（seedhold が書き、seedhold-ship の組が読む。根は 710 で、
 #   送る役は通れるが一覧は読めない。people/ と tmp/ は 700 で入れない）。作り方は seed-hold.service の頭の注。
 #   記録のファイルがまだ無い間は、送る物が無いので何もせず済む。seed hold が後から作るファイルも、audit/ の
 #   既定の ACL で送る役の組が読める（検-097 の 7）
@@ -17,8 +17,7 @@
 #   （途中で切れた後の送り直しが重ならない様に、もう在る分を読み飛ばす）
 [Unit]
 Description=seed hold audit log shipping (append-only copy elsewhere)
-RequiresMountsFor=/srv/seed-hold
-AssertPathIsMountPoint=/srv/seed-hold
+AssertPathIsDirectory=/srv/seed-hold/audit
 
 [Service]
 Type=oneshot

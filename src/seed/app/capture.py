@@ -1016,26 +1016,26 @@ def view(app: App, on_done, on_cancel) -> ft.View:
             await on_cancel()
             return
 
+        # 出ると話すの画面に作り直すので、窓が閉じ終わってから出る（先に作り直すと窓が残る。App.close_dialogs）
         async def make(e2) -> None:
-            page.pop_dialog()
+            await app.close_dialogs(upto=leaving)
             await finish()
 
         async def drop(e2) -> None:
-            page.pop_dialog()
+            await app.close_dialogs(upto=leaving)
             if st["left"]:
                 return
             leave()
             await on_cancel()
 
-        page.show_dialog(
-            ft.AlertDialog(
-                content=ft.Text(t("capture_leave", n=n)),
-                actions=[
-                    ft.TextButton(t("capture_leave_drop"), on_click=drop),
-                    ft.FilledButton(t("capture_done", n=n), on_click=make),
-                ],
-            )
+        leaving = ft.AlertDialog(
+            content=ft.Text(t("capture_leave", n=n)),
+            actions=[
+                ft.TextButton(t("capture_leave_drop"), on_click=drop),
+                ft.FilledButton(t("capture_done", n=n), on_click=make),
+            ],
         )
+        page.show_dialog(leaving)
 
     async def back_gesture(e) -> None:
         """端末の「戻る」（下の線を横に払う、戻るボタン）。アプリを閉じずに、話すへ戻る。"""

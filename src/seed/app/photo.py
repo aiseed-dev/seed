@@ -19,7 +19,7 @@ from PIL import Image
 
 from seed import album, identify, photos
 from seed import highlights as H
-from seed.app import theme
+from seed.app import consent, theme
 from seed.app.strings import error_text
 from seed.cli import identify_photos
 from seed.client import ClientError
@@ -263,9 +263,13 @@ def open_viewer(app: App, shots: list[Shot], index: int) -> None:
 
     async def name_it(e) -> None:
         s = shot()
+        via = "local" if identify.available() else "server"
+        if not await consent.plant_ok(app, via):  # 外の AI に送る前の許し（設計書 §5.30 の 1）
+            said.value = t("ai_not_sent_here")
+            app.page.update()
+            return
         said.value = t("identifying")
         app.page.update()
-        via = "local" if identify.available() else "server"
         try:
             added = await asyncio.to_thread(
                 identify_photos, app.settings, app.folder, s.obs, [H.stem(s.rel)], via
@@ -287,7 +291,7 @@ def open_viewer(app: App, shots: list[Shot], index: int) -> None:
         said.value = t("photo_today_set")
         app.page.update()
 
-    def remove(e) -> None:
+    async def remove(e) -> None:
         if not state["confirm"]:  # 一度目は確かめる。二度目で外す
             state["confirm"] = True
             draw()
@@ -295,7 +299,7 @@ def open_viewer(app: App, shots: list[Shot], index: int) -> None:
             return
         s = shot()
         at = album.remove_photo(app.folder, s.obs, s.rel)
-        app.page.pop_dialog()
+        await app.close_dialogs(upto=dialog)  # 閉じ終わってから作り直す（先に作り直すと窓が残る）
 
         def undo(e=None) -> None:
             album.restore_photo(app.folder, s.obs, s.rel, at)
@@ -306,21 +310,20 @@ def open_viewer(app: App, shots: list[Shot], index: int) -> None:
             ft.SnackBar(ft.Text(t("photo_removed")), action=ft.SnackBarAction(t("photo_undo"), on_click=undo))
         )
 
-    def close(e=None) -> None:
-        app.page.pop_dialog()
+    async def close(e=None) -> None:
+        await app.close_dialogs(upto=dialog)  # 閉じ終わってから作り直す（先に作り直すと窓が残る）
         if state["changed"]:
             app.refresh()
 
     draw()
-    app.page.show_dialog(
-        ft.AlertDialog(
-            content=body,
-            actions=[actions],
-            inset_padding=ft.Padding.all(8),
-            content_padding=ft.Padding.all(12),
-            scrollable=False,
-        )
+    dialog = ft.AlertDialog(
+        content=body,
+        actions=[actions],
+        inset_padding=ft.Padding.all(8),
+        content_padding=ft.Padding.all(12),
+        scrollable=False,
     )
+    app.page.show_dialog(dialog)
 
 
 def no_coord_mark(app: App) -> ft.Control:
