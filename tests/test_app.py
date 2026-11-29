@@ -31,20 +31,57 @@ class FakePage:
     def __init__(self) -> None:
         self.views: list = []
         self.updated = 0
-        self.dialogs: list = []
+        self.dialogs: list = []  # 出した物を全部（閉じても残す）
+        self.shown: list = []  # 今、画面に見えている板と窓
+        self.stuck: list = []  # 閉じ終わる前に画面を作り直され、閉じても消えなくなった物
         self.tasks: list = []
+        self._seen_views: tuple = ()
+        self._running: list = []
 
     def update(self) -> None:
         self.updated += 1
+        now = tuple(id(v) for v in self.views)
+        if now != self._seen_views:
+            # Flet では、下の板と窓（BottomSheet、AlertDialog）は今の view の中で描かれ、閉じる時に要る物もそこに持つ。
+            # 見えている間（閉じ始めて dismiss が返る前も）に view を替えると、閉じても消えなくなる（SnackBar は別）
+            for d in self.shown:
+                if not isinstance(d, ft.SnackBar) and d not in self.stuck:
+                    self.stuck.append(d)
+            self._seen_views = now
 
     async def push_route(self, route: str) -> None:
         self.route = route
 
     def show_dialog(self, d) -> None:
+        if d in self.shown:
+            raise RuntimeError("Dialog is already opened")
+        d.open = True
         self.dialogs.append(d)
+        self.shown.append(d)
 
-    def pop_dialog(self) -> None:
-        pass
+    def pop_dialog(self):
+        """一番上の開いている物を閉じる（Flet と同じく open を偽にして返す）。画面が閉じ終わると dismiss が来る。"""
+        d = next((x for x in reversed(self.shown) if x.open), None)
+        if d is None:
+            return None
+        d.open = False
+        if d in self.stuck:  # 画面の側は閉じない。dismiss も来ない
+            return d
+        try:
+            asyncio.get_running_loop().call_soon(self._dismiss, d)  # 画面から返るのは後
+        except RuntimeError:
+            self._dismiss(d)
+        return d
+
+    def _dismiss(self, d) -> None:
+        if d in self.stuck or d not in self.shown:
+            return
+        self.shown.remove(d)
+        h = d.on_dismiss
+        if h is not None:
+            got = h(ft.ControlEvent(control=d, name="dismiss", data=None))
+            if asyncio.iscoroutine(got):
+                self._running.append(asyncio.get_running_loop().create_task(got))
 
     def run_task(self, fn, *args) -> None:  # 索引の読み込みなど。テストでは走らせない
         self.tasks.append(fn)
@@ -1094,8 +1131,9 @@ def test_screen_icons_that_do_not_fit_go_to_the_more_menu(app, seedfolder):
     """狭い幅で画面の印が入らない時だけ、入らない物を「…」の一覧に回す。入る時は今のまま全部並べる。"""
     from seed.app import main as main_mod
 
-    assert main_mod.nav_fit(None, 9) == 9 and main_mod.nav_fit(375, 5) == 5
-    assert main_mod.nav_fit(375, 6) == 4  # 歯車、フォルダー、印 4 つ、「…」で 7 つ（48 × 7 = 336）
+    assert main_mod.nav_fit(None, 9) == 9 and main_mod.nav_fit(375, 4) == 4
+    # 歯車、フォルダー、ID の丸い印（設計書 §5.28）、印 3 つ、「…」で 7 つ（48 × 7 = 336）
+    assert main_mod.nav_fit(375, 5) == 3 and main_mod.nav_fit(375, 6) == 3
     plugins_dir = seedfolder / "plugins"
     plugins_dir.mkdir(exist_ok=True)
     for n in ("aa", "bb", "cc"):

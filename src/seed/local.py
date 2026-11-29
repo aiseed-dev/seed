@@ -963,7 +963,7 @@ def talk_servers(folder: Folder) -> tuple[str, str]:
     return st.server, draw.server_url(None, st.extra) or ""
 
 
-def talk_env(folder: Folder) -> dict[str, str]:
+def talk_env(folder: Folder, ident: str | None = None) -> dict[str, str]:
     """seed の命令が今のフォルダーを使い、この Python の seed が見つかるように。
 
     SEED_TALK_SERVER に始めた時のサーバー、SEED_TALK_DRAW に描く機械を渡す。cli の送る命令は、送り先がこれと
@@ -971,15 +971,23 @@ def talk_env(folder: Folder) -> dict[str, str]:
     token、招待コード、描く機械の token をよその先へ送れないように）。
     SEED_TALK_ROOT に始めた時の根（プロジェクトのフォルダーを解いた道）を渡す。cli は、--folder、観察の道、
     grow --render の道がこの外を指す物と、プロジェクトの一覧に届く seed field add / use を断る（検-055）。
+    SEED_CREDENTIALS と SEED_FIELDS に、この記録の ID の置き場を渡す（在ればそのまま）。ID は ident（アプリの窓の ID）、
+    無ければ記録のフォルダーを持つ ID（ids.toml の今の ID ではない。ほかの窓が替えても、この記録の秘密。検-120）。
     """
     import sys
 
-    from .settings import ENV_TALK_DRAW, ENV_TALK_ROOT, ENV_TALK_SERVER
+    from . import fields as fields_mod
+    from . import ids as ids_mod
+    from .settings import ENV_CREDENTIALS, ENV_TALK_DRAW, ENV_TALK_ROOT, ENV_TALK_SERVER
 
+    project = folder.project if folder.project is not None else folder.root
     env = dict(os.environ)
     env["SEED_FOLDER"] = str(folder.root)
+    # 始めた時の ID の秘密と畑の一覧。話す間にアプリで ID を替えても、この子の命令は前の ID のまま（設計書 §5.28 の 5）
+    who = ids_mod.ident_for(project) if ident is None else ident
+    env.setdefault(ENV_CREDENTIALS, str(ids_mod.credentials_file(who)))
+    env.setdefault(fields_mod.ENV_FIELDS, str(ids_mod.fields_file(who)))
     env[ENV_TALK_SERVER], env[ENV_TALK_DRAW] = talk_servers(folder)
-    project = folder.project if folder.project is not None else folder.root
     env[ENV_TALK_ROOT] = str(Path(project).expanduser().resolve())
     bindir = str(Path(sys.executable).parent)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
@@ -995,10 +1003,11 @@ def talk(
     timeout: float = TALK_TIMEOUT_S,
     fields: list[str] | None = None,
     home: bool = False,
+    ident: str | None = None,
 ) -> tuple[str, str | None]:
     """言葉を手元の claude（Claude Code）に渡し、(返事, 会話の id) を返す。次はその id で続ける。
 
-    home は家のサーバーから来た話す（talk_rules に渡す）。
+    home は家のサーバーから来た話す（talk_rules に渡す）。ident はアプリの窓の ID（talk_env）。
     """
     exe = available()
     if exe is None:
@@ -1007,7 +1016,7 @@ def talk(
     latest = paths[-1].stem if paths else None
     system = system_prompt(folder) + "\n\n---\n\n" + talk_rules(folder, latest, language, fields, home)
     cmd = talk_command(exe, text, system, session, model)
-    data = _run(cmd, folder.root, timeout, talk_env(folder))
+    data = _run(cmd, folder.root, timeout, talk_env(folder, ident))
     _check(data)
     reply = str(data.get("result") or "").strip()
     return reply, (str(data["session_id"]) if data.get("session_id") else session)

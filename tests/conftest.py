@@ -25,6 +25,14 @@ def fields_in_tmp(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(autouse=True)
+def ids_in_tmp(tmp_path, monkeypatch):
+    """ID の一覧（~/.config/seed/ids.toml。設計書 §5.28）も tmp に向ける。テストの中では始め無い（初めの ID だけ）。"""
+    path = tmp_path / ".config" / "seed" / "ids.toml"
+    monkeypatch.setenv("SEED_IDS", str(path))
+    return path
+
+
 @pytest.fixture
 def seedfolder(tmp_path, monkeypatch):
     """本人のフォルダーの道（まだ無い）。言語は ja、サーバーの環境変数は無し。CLI と画面のテストで使う。"""

@@ -70,7 +70,7 @@ def started(monkeypatch):
     """HomeChild.start を差し替える。呼ばれた (project, port) を覚える。"""
     calls: list = []
 
-    def start(project, port=homerun.PORT, host=None):
+    def start(project, port=homerun.PORT, host=None, env=None):
         calls.append((Path(project), port))
         return FakeChild(project, port)
 

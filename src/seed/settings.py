@@ -208,8 +208,18 @@ class Settings:
         return path
 
     def save_credentials(self) -> Path:
-        """credentials.toml を 600 で書く（中身が同じなら触らない。許可だけは直す）。"""
-        cred = Path(self.credentials or credentials_path())
+        """credentials.toml を 600 で書く（中身が同じなら触らない。許可だけは直す）。
+
+        一覧から外した ID の置き場には書かない（外した後も持っていた古い設定から、消した秘密をまた作らない。
+        設計書 §5.28、検-123 の確かめ直し）。
+        """
+        cred = Path(self.credentials or credentials_path(None, Path(self.path).parent if self.path else None))
+        from . import ids  # ids は settings を使う時だけ読む
+
+        if ids.removed_place(cred):
+            print(f"seed: {cred} は外した ID の置き場なので、書かない", file=sys.stderr)
+            self.credentials = cred
+            return cred
         text = self.render_credentials()
         old = None
         try:
@@ -222,6 +232,28 @@ class Settings:
             os.chmod(cred, 0o600)
         self.credentials = cred
         return cred
+
+    def reload_secrets(self) -> None:
+        """credentials.toml を読み直して、秘密と知らない鍵を置き直す（seed.toml に残した秘密は替えない）。
+
+        網を待つ間に ID を替えた時、ほかの設定の物が同じ置き場に書いた後に、古いまま書き戻さないため（検-121）。
+        読めない時は、持っている物のまま（空で置き直して、後で空を書かない）。
+        """
+        try:
+            cred = tomllib.loads(Path(self.credentials or credentials_path()).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            cred = {}
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            return
+        self.cred_extra = {k: v for k, v in cred.items() if k not in SECRETS}
+        for k in SECRETS:
+            if k in self.kept_inline:
+                continue
+            stored = str(cred.get(k) or "")
+            if k == "invite":
+                self.__dict__["_invite"] = stored  # 組は invite_url から（置き直して組を替えない）
+            else:
+                setattr(self, k, stored)
 
     @classmethod
     def parse(cls, text: str) -> Settings:
@@ -300,9 +332,21 @@ def write_secret(path: Path, text: str) -> None:
         raise
 
 
-def credentials_path(given: Path | str | None = None) -> Path:
-    """秘密の置き場。given → 環境変数 SEED_CREDENTIALS → ~/.config/seed/credentials.toml。"""
-    return Path(given or os.environ.get(ENV_CREDENTIALS) or DEFAULT_CREDENTIALS).expanduser()
+def credentials_path(given: Path | str | None = None, folder: Path | str | None = None) -> Path:
+    """秘密の置き場。given → 環境変数 SEED_CREDENTIALS → ID の credentials.toml（設計書 §5.28。
+    ids.toml が無いか初めの ID なら ~/.config/seed/credentials.toml）。
+
+    folder（記録のフォルダー）を渡すと、その記録を持つ ID の置き場（どの ID の物でもなければ今の ID）。
+    開いた記録と秘密を、ids.toml の今の ID でなく、記録から決める（家のサーバー、MCP、記録のフォルダーの中の命令。検-120）。
+    """
+    got = given or os.environ.get(ENV_CREDENTIALS)
+    if got:
+        return Path(got).expanduser()
+    from . import ids  # ids は settings を使う時だけ読む
+
+    if folder is not None:
+        return ids.dir_for_folder(folder) / CREDENTIALS_FILENAME
+    return ids.current_dir() / CREDENTIALS_FILENAME
 
 
 def read_credentials(path: Path) -> dict:
@@ -333,12 +377,18 @@ def _toml_value(v) -> str:
 
 
 def default_folder() -> Path:
-    return Path(os.environ.get(ENV_FOLDER) or DEFAULT_FOLDER).expanduser()
+    """既定の記録のフォルダー。SEED_FOLDER → 足した ID の記録のフォルダー（設計書 §5.28）→ ~/seed。"""
+    return Path(_folder_text()).expanduser()
 
 
 def _folder_text() -> str:
     """既定のフォルダーを seed.toml に書く形で。~/seed はそのまま ~/seed と書く。"""
-    return os.environ.get(ENV_FOLDER) or DEFAULT_FOLDER
+    if os.environ.get(ENV_FOLDER):
+        return os.environ[ENV_FOLDER]
+    from . import ids
+
+    got = ids.current_folder()
+    return str(got) if got is not None else DEFAULT_FOLDER
 
 
 def settings_path(folder: Path | str | None = None) -> Path:
@@ -351,7 +401,7 @@ def load(
     """設定を読む。無ければ（create なら）作って書く。足りない token と language は足して書き戻す。
 
     folder を渡すと、そのフォルダーの seed.toml を使い、folder もそこにする。
-    秘密は credentials（渡された置き場）か credentials_path() から読む。
+    秘密は credentials（渡された置き場）か credentials_path()（このフォルダーを持つ ID の置き場）から読む。
     seed.toml に古い token / invite / draw_token があれば credentials へ移し、seed.toml から消す。
     """
     path = settings_path(folder)
@@ -364,7 +414,7 @@ def load(
         # 新しく作るときは seed.toml を置くフォルダーが記録のフォルダー
         s = Settings(folder=str(Path(folder).expanduser()) if folder else _folder_text(), path=path)
     changed = not path.exists()
-    s.credentials = credentials_path(credentials)
+    s.credentials = credentials_path(credentials, path.parent)  # 記録を持つ ID の秘密（検-120）
     cred = read_credentials(s.credentials)
     s.cred_extra = {k: v for k, v in cred.items() if k not in SECRETS}
     moved, kept = [], []

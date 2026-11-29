@@ -47,20 +47,22 @@ def wants_claim(app: App, url: str, code: str) -> bool:
     return not client.known_home(target)
 
 
-def claim_pickup(app: App, url: str, code: str) -> tuple[str, dict | Exception | None]:
+def claim_pickup(app: App, url: str, code: str, st=None) -> tuple[str, dict | Exception | None]:
     """受け取りコードを替える（網に出る。UI の外で呼ぶ）。
 
     ("ok", 答え) / ("keep", None)＝サーバーにパスキーが無いので、打った値を今まで通り招待コードにする /
     ("error", 例外)＝何も保存しない。
     預かり（/health の hold。設計書 §5.27 の 13）には、入り始めた時の乱数を添えて替える（hold_link.claim）。
+    st は打った時の ID の設定（別の糸で走る間に ID を替えても、その ID の送り先と乱数で替える。検-121）。
     """
-    server = url.strip().rstrip("/") or app.settings.server
+    st = st or app.settings
+    server = url.strip().rstrip("/") or st.server
     # 預かりと覚えている間は、公開の seed の受け取りの口へ 8 桁を送らない（届かない間も。検-110）
-    if hold_link.remembered(app, server):
-        return hold_link.claim(app, server, code)
+    if hold_link.remembered(app, server, st):
+        return hold_link.claim(app, server, code, st)
     if client.is_hold(server):
-        hold_link.remember(app, server)
-        return hold_link.claim(app, server, code)
+        hold_link.remember(app, server, st)
+        return hold_link.claim(app, server, code, st)
     try:
         with client.Client(server, "", app.lang) as c:
             return "ok", c.claim(code)
@@ -167,7 +169,19 @@ def open_form(app: App) -> None:
         app.page.pop_dialog()
 
     async def save_claim(typed: str, url_v: str, key_v: str, read_v: str | None) -> None:
-        kind, got = await asyncio.to_thread(claim_pickup, app, url_v, typed)
+        st = app.settings
+        kind, got = await asyncio.to_thread(claim_pickup, hold_link.Pinned(app, st), url_v, typed)
+        if (
+            app.settings is not st
+        ):  # 待つ間に ID を替えた: token は打った時の ID に置き、画面には触らない（検-121）
+            if kind == "ok" and url_v.strip().rstrip("/") in (
+                "",
+                st.server_url,
+            ):  # 送り先を替えていない時だけ
+                hold_link.fresh(app, st)  # その間に同じ置き場へ書かれた物を、古い st で消さない
+                st.invite = got["token"]
+                hold_link.save_pinned(app, st)  # 戻った窓の設定にも置く（A → B → A。後の保存で消さない）
+            return
         if kind == "error":
             status.value = error_text(got, app.lang, server=url_v or app.settings.server)
             app.page.update()

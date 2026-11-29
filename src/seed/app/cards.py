@@ -16,6 +16,7 @@ import yaml
 from seed import __version__, client, local
 from seed import fields as fields_mod
 from seed import highlights as H
+from seed import ids as ids_mod
 from seed import records as R
 from seed.app import capture, hold_link, photo, theme
 from seed.app.strings import DISCORD_URL, error_text
@@ -532,7 +533,7 @@ def settings_card(app: App) -> list[ft.Control]:
     )
 
     # 畑を二つ以上持っていれば、切り替え
-    fl = fields_mod.load_fields()
+    fl = fields_mod.load_fields(app.fields_file)  # この窓の ID の畑の一覧（検-120）
     if len(fl.fields) >= 2:
         now = fields_mod.selected_name(fl, app.project)
 
@@ -619,7 +620,7 @@ def project_sheet(app: App) -> ft.BottomSheet:
     畑が幾つもあるプロジェクトでは、上に「プロジェクト全体」と畑の並び（設計書 §5.12）、細い線の下に別のプロジェクト。
     """
     t = app.t
-    fl = fields_mod.load_fields()
+    fl = fields_mod.load_fields(app.fields_file)  # この窓の ID の畑の一覧（検-120）
     now = app.project_name
 
     def close() -> None:
@@ -668,3 +669,108 @@ def project_sheet(app: App) -> ft.BottomSheet:
     if capture.is_pc(app):
         rows.append(ft.TextButton(t("set_folder_open"), icon=ft.Icons.FOLDER_OPEN_OUTLINED, on_click=pick))
     return ft.BottomSheet(ft.Container(ft.Column(rows, tight=True), padding=16))
+
+
+def id_sheet(app: App) -> ft.BottomSheet:
+    """上の右の丸い印を押した時の下の板（設計書 §5.28）。ID の一覧（この窓の ID には印、押せない）、ID を足す、この端末から外す。"""
+    t = app.t
+    got = ids_mod.load_ids()
+    now = app.ident_now  # この窓の ID（ids.toml の今の ID ではない。検-120）
+
+    def close() -> None:
+        app.page.pop_dialog()
+
+    def switch(ident: str):
+        async def h(e) -> None:
+            await app.close_dialogs()  # 閉じ終わってから開き直す（開いたまま作り直すと板が残る）
+            await app.switch_id(ident)
+
+        return h
+
+    def add(e) -> None:
+        close()
+        app.page.show_dialog(id_add_dialog(app))
+
+    def remove(e) -> None:
+        close()
+        app.page.show_dialog(id_remove_dialog(app, now))
+
+    rows: list[ft.Control] = [ft.Text(t("ids_head"), weight=ft.FontWeight.BOLD)]
+    for it in got.items or [None]:  # 一覧が無ければ、初めの ID 一つ
+        here = it is None or (now is not None and it.id == now.id)
+        rows.append(
+            ft.TextButton(
+                app.id_label(it),
+                icon=ft.Icons.CHECK if here else None,
+                disabled=here,
+                on_click=None if here else switch(it.id),
+            )
+        )
+    rows.append(theme.muted(app.folder_label))
+    if got.broken:
+        rows.append(theme.muted(t("ids_unreadable", path=ids_mod.ids_path())))
+    rows.append(ft.Divider(height=1, thickness=1))
+    rows.append(ft.TextButton(t("ids_add"), icon=ft.Icons.PERSON_ADD_OUTLINED, on_click=add))
+    if now is not None and not got.is_first(now.id):  # 初めの ID は外さない（今の形の置き場）
+        rows.append(ft.TextButton(t("ids_remove"), icon=ft.Icons.LOGOUT, on_click=remove))
+    return ft.BottomSheet(ft.Container(ft.Column(rows, tight=True), padding=16))
+
+
+def id_add_dialog(app: App) -> ft.AlertDialog:
+    """ID を足す窓。名を打ち、PC ならフォルダーを選べる。スマートフォンはアプリの置き場の中に新しく作る。"""
+    t = app.t
+    name = ft.TextField(label=t("ids_add_name"), autofocus=True)
+    chosen: dict = {"folder": None}
+    where = theme.muted(t("ids_add_where_new"))
+    note = theme.muted("")
+
+    def close(e=None) -> None:
+        app.page.pop_dialog()
+
+    async def pick(e) -> None:
+        got = await app.picker.get_directory_path()
+        if got:
+            chosen["folder"] = got
+            where.value = t("ids_add_where", path=got)
+            app.page.update()
+
+    async def done(e) -> None:
+        said = await app.add_id(name.value or "", chosen["folder"])  # 足せたら、開き直す前にこの窓を閉じる
+        if said:
+            note.value = said
+            app.page.update()
+
+    body: list[ft.Control] = [name, where]
+    if capture.is_pc(app):
+        body.append(ft.TextButton(t("ids_add_pick"), icon=ft.Icons.FOLDER_OPEN_OUTLINED, on_click=pick))
+    body.append(note)
+    return ft.AlertDialog(
+        title=ft.Text(t("ids_add")),
+        content=ft.Column(body, tight=True, spacing=10),
+        actions=[
+            ft.TextButton(t("ids_cancel"), on_click=close),
+            ft.FilledButton(t("ids_add_button"), on_click=done),
+        ],
+    )
+
+
+def id_remove_dialog(app: App, it: ids_mod.Ident | None) -> ft.AlertDialog:
+    """この端末から外す前に、何が消えて何が残るかを出す。"""
+    t = app.t
+
+    def close(e=None) -> None:
+        app.page.pop_dialog()
+
+    async def done(e) -> None:
+        await app.close_dialogs()  # 閉じ終わってから外す（外すと開き直す）
+        if it is not None:
+            await app.remove_id(it.id)
+
+    return ft.AlertDialog(
+        title=ft.Text(t("ids_remove")),
+        content=theme.muted(t("ids_remove_sure", name=app.id_label(it), path=app.folder_label)),
+        actions=[
+            ft.TextButton(t("ids_cancel"), on_click=close),
+            ft.FilledButton(t("ids_remove_button"), on_click=done),
+        ],
+    )

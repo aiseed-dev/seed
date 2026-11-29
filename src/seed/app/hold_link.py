@@ -50,25 +50,89 @@ _LOCK = threading.Lock()  # 一覧を読んで書き直す間（送っている�
 # ---------------------------------------------------------------- 見分け
 
 
-def remembered(app: App, server: str | None = None) -> bool:
+# st を渡す物は、その設定（待つ前に持った ID の物）を読み書きする。無ければ今の app.settings（検-121）
+
+
+class Pinned:
+    """待つ前の app。settings だけを持った時の物に留め、ほかは元の app の物（別の糸で走る間に ID を替えても、
+    打った時の ID の送り先と秘密を読み書きする。検-121）。"""
+
+    def __init__(self, app: App, settings) -> None:
+        object.__setattr__(self, "_app", app)
+        object.__setattr__(self, "settings", settings)
+
+    def __getattr__(self, name: str):
+        return getattr(self._app, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._app, name, value)
+
+
+def _window_settings(app):
+    """窓の今の設定（Pinned なら元の app の物）。"""
+    return getattr(getattr(app, "_app", app), "settings", None)
+
+
+def fresh(app: App, st):
+    """st が窓の今の設定でなければ（待つ間に ID を替えた）、st の秘密をファイルから読み直して返す。
+
+    古い st のまま書いて、その間に同じ置き場へ書かれた token や覚えを消さないため（A → B → A。検-121 の確かめ直し）。
+    """
+    if st is not None and st is not _window_settings(app) and st.credentials:
+        st.reload_secrets()
+    return st
+
+
+def carry(app: App, st) -> None:
+    """待ち始めの設定 st に書いた秘密を、同じ秘密の置き場を使う窓の今の設定にも置く。
+
+    戻った窓の設定は、書く前に読んだ物なので、そのまま後で保存すると、書いた token を空で上書きする（検-121 の確かめ直し）。
+    """
+    now = _window_settings(app)
+    if now is None or st is None or now is st or not st.credentials or not now.credentials:
+        return
+    try:
+        same = Path(now.credentials).resolve() == Path(st.credentials).resolve()
+    except OSError:
+        return
+    if same:
+        now.reload_secrets()
+
+
+def save_pinned(app: App, st) -> None:
+    """待つ間に ID を替えた後に、待ち始めの ID の秘密を書く。秘密だけを書き（seed.toml は、戻った窓が新しく読んだ
+    物を持つので、古い st で書き戻さない）、同じ置き場の窓の設定にも置く。"""
+    if "invite" in st.kept_inline:  # 古い形で seed.toml に残した招待コードは、seed.toml と一緒に
+        st.save()
+    else:
+        st.save_credentials()
+    carry(app, st)
+
+
+def remembered(app: App, server: str | None = None, st=None) -> bool:
     """server（無ければ今のサーバー）を、端末のファイルに預かりと覚えているか（網に出ない）。"""
-    want = (server or app.settings.server).rstrip("/")
-    return bool(want) and str(app.settings.cred_extra.get(HOLD_KEY) or "").rstrip("/") == want
+    st = st or app.settings
+    want = (server or st.server).rstrip("/")
+    return bool(want) and str(st.cred_extra.get(HOLD_KEY) or "").rstrip("/") == want
 
 
-def remember(app: App, server: str | None = None) -> None:
+def remember(app: App, server: str | None = None, st=None) -> None:
     """server（無ければ今のサーバー）を預かりと端末のファイルに覚える。"""
-    want = (server or app.settings.server).rstrip("/")
-    if app.settings.cred_extra.get(HOLD_KEY) != want:
-        app.settings.cred_extra[HOLD_KEY] = want
-        app.settings.save_credentials()
+    st = fresh(app, st or app.settings)
+    want = (server or st.server).rstrip("/")
+    if st.cred_extra.get(HOLD_KEY) != want:
+        st.cred_extra[HOLD_KEY] = want
+        st.save_credentials()
+        carry(app, st)
 
 
-def forget_other(app: App) -> None:
+def forget_other(app: App, st=None) -> None:
     """覚えている預かりの URL が今のサーバーと違えば消す（URL を替えた時）。"""
-    if HOLD_KEY in app.settings.cred_extra and not remembered(app):
-        app.settings.cred_extra.pop(HOLD_KEY, None)
-        app.settings.save_credentials()
+    st = fresh(app, st or app.settings)
+    if HOLD_KEY in st.cred_extra and not remembered(app, None, st):
+        st.cred_extra.pop(HOLD_KEY, None)
+        st.save_credentials()
+        carry(app, st)
 
 
 def on_hold(app: App) -> bool:
@@ -101,46 +165,59 @@ async def hold_server(app: App) -> bool:
 
     if read_via(app) != "server":
         return False
-    if not await asyncio.to_thread(client.is_hold, app.settings.server):
+    st = app.settings  # 聞く間に ID を替えても、聞いた ID に覚える（検-121）
+    if not await asyncio.to_thread(client.is_hold, st.server):
         return False
-    remember(app)
-    return True
+    remember(app, st.server, st)
+    # 聞く間に ID を替えた: 答えは前の ID の物。替えた先は、網に出ずに分かる分だけで答える
+    return True if app.settings is st else on_hold(app)
 
 
-def forget_token(app: App, used: str) -> bool:
+def forget_token(app: App, used: str, st=None) -> bool:
     """預かりが 401 で断った token を消す（入り直してもらう。検-098 の 3）。消したか。
 
     消すのは、今の token が断られた物（used）と同じ時だけ。その間に入り直した新しい token は消さない（検-110）。
+    st は送り始めの ID の設定（送る間に ID を替えても、断られた ID の token を消す。検-121）。
     """
-    if not used or app.settings.invite != used:
+    st = st or app.settings
+    pinned = st is not _window_settings(app)
+    fresh(app, st)  # 古い st で、その間に入り直した token を消さない（検-121 の確かめ直し）
+    if not used or st.invite != used:
         return False
-    app.settings.invite = ""
-    app.settings.save()
+    st.invite = ""
+    if pinned:
+        save_pinned(app, st)
+    else:
+        st.save()
     return True
 
 
 # ---------------------------------------------------------------- 入る（§5.27 の 13）
 
 
-def device_of(app: App) -> str:
+def device_of(app: App, st=None) -> str:
     """置いてある乱数（無ければ空）。"""
-    return str(app.settings.cred_extra.get(DEVICE_KEY) or "")
+    return str((st or app.settings).cred_extra.get(DEVICE_KEY) or "")
 
 
-def start_login(app: App) -> str:
+def start_login(app: App, st=None) -> str:
     """新しい乱数を作って秘密の置き場に置き、入る頁の URL を返す。乱数そのものは URL に入れない。"""
+    st = fresh(app, st or app.settings)
     device = client.new_device()
-    app.settings.cred_extra[DEVICE_KEY] = device
+    st.cred_extra[DEVICE_KEY] = device
     # 入る頁を開いた: 預かりと覚える（検-110）
-    app.settings.cred_extra[HOLD_KEY] = app.settings.server.rstrip("/")
-    app.settings.save_credentials()
-    return client.hold_login_url(app.settings.server, device)
+    st.cred_extra[HOLD_KEY] = st.server.rstrip("/")
+    st.save_credentials()
+    carry(app, st)
+    return client.hold_login_url(st.server, device)
 
 
-def drop_device(app: App) -> None:
+def drop_device(app: App, st=None) -> None:
     """乱数を捨てる（替えが通った時）。"""
-    if app.settings.cred_extra.pop(DEVICE_KEY, None) is not None:
-        app.settings.save_credentials()
+    st = fresh(app, st or app.settings)
+    if st.cred_extra.pop(DEVICE_KEY, None) is not None:
+        st.save_credentials()
+        carry(app, st)
 
 
 def login_mark_of(app: App) -> str:
@@ -157,11 +234,14 @@ async def open_login(app: App) -> str:
     """
     from seed.app.talk import say
 
-    if not client.hold_url_ok(app.settings.server):
+    st = app.settings
+    if not client.hold_url_ok(st.server):
         say(app, app.t("hold_not_https"))
         app.refresh()
         return ""
-    url = await asyncio.to_thread(start_login, app)
+    url = await asyncio.to_thread(start_login, app, st)
+    if app.settings is not st:  # 待つ間に ID を替えた。替えた先の画面に前の ID の頁を出さない（検-121）
+        return ""
     say(app, app.t("hold_login", url=url) + "\n" + app.t("hold_login_mark", mark=login_mark_of(app)))
     app.refresh()
     try:
@@ -173,18 +253,21 @@ async def open_login(app: App) -> str:
 
 async def server_changed(app: App) -> None:
     """歯車でサーバーを替えた後。預かりなら入る頁を開く（前のサーバーの token が残っていても、入り直す）。"""
-    if await asyncio.to_thread(client.is_hold, app.settings.server):
-        remember(app)
-        await open_login(app)
+    st = app.settings
+    if await asyncio.to_thread(client.is_hold, st.server):
+        remember(app, st.server, st)
+        if app.settings is st:  # 待つ間に ID を替えたら、頁は開かない（検-121）
+            await open_login(app)
 
 
-def claim(app: App, server: str, code: str) -> tuple[str, dict | Exception | None]:
+def claim(app: App, server: str, code: str, st=None) -> tuple[str, dict | Exception | None]:
     """8 桁と乱数を token に替える（網に出る。UI の外で呼ぶ）。settings_form.claim_pickup と同じ形で返す。
 
     乱数が無ければ（頁を開く前に打った）、("error", hold_no_device)。替えが通ったら乱数を捨てる。
-    違う 8 桁の時は乱数を残す（同じ頁の 8 桁を打ち直せる）。
+    違う 8 桁の時は乱数を残す（同じ頁の 8 桁を打ち直せる）。st は打った時の ID の設定（検-121）。
     """
-    device = device_of(app)
+    st = st or app.settings
+    device = device_of(app, st)
     if not device:
         return "error", ClientError("hold_no_device", "open the sign-in page first")
     try:
@@ -192,7 +275,7 @@ def claim(app: App, server: str, code: str) -> tuple[str, dict | Exception | Non
             got = c.hold_claim(code, device)
     except ClientError as e:
         return "error", e
-    drop_device(app)
+    drop_device(app, st)
     return "ok", got
 
 
@@ -310,12 +393,13 @@ def _in_folder(folder: Folder, rel: str) -> Path | None:
 GO_ON_STATUS = (409, 503, 507)
 
 
-def send_one(app: App, folder: Folder, entry: dict) -> dict:
+def send_one(app: App, folder: Folder, entry: dict, settings=None) -> dict:
     """一件を送る（網に出る）。{"sent", "left", "refused": [(道, 例外)], "error", "words"} を返す。
 
     送るのは記録の中の元（縮めない）。答えの files の sha256 に、送った中身の sha256 が在る物だけを送った物にする。
     束の合計が 413 なら、半分ずつに分けて送り直す。一枚でも 413 の物は、その一枚だけを refused にする（検-092）。
     ほかの誤りはそこで止め、まだの物は left、誤りは error に。words は本人の言葉が届いたか。
+    settings は送り始めに持った設定（送る間に ID を替えても、この記録をその送り先へだけ送る。設計書 §5.28 の 5）。
     """
     items = []
     for rel in entry["photos"]:
@@ -338,7 +422,7 @@ def send_one(app: App, folder: Folder, entry: dict) -> dict:
             out["left"] += [it[0] for it in batch]
             return
         try:
-            with app.client() as c:
+            with app.client(settings) if settings is not None else app.client() as c:
                 got = c.hold_photos(
                     [(it[1], it[2]) for it in batch],
                     None if out["words"] else record,
@@ -366,16 +450,18 @@ def send_one(app: App, folder: Folder, entry: dict) -> dict:
     return out
 
 
-def deliver(app: App, folder: Folder) -> dict:
+def deliver(app: App, folder: Folder, settings=None) -> dict:
     """一覧の物を古い順に送る（網に出る）。{"sent", "left", "refused", "error", "token"} を返す。
 
     届かない時はそこで止め、残りは一覧に残す。送り直しても通らない断りは一覧から外す（元は端末に残る）。
     409・503・507 はその一件を残して後ろを続ける。一覧は丸ごと書き直さず、一件ごとに、送れた物と外す物だけを
     外す（検-092）。token は送るのに使った物（401 の時に、後から入った新しい token を消さないため。検-110）。
     """
-    out: dict = {"sent": 0, "left": 0, "refused": [], "error": None, "token": app.settings.invite}
+    # 送り始めの ID の設定。途中で ID を替えても、この記録の送り先と token のまま
+    st = settings or app.settings
+    out: dict = {"sent": 0, "left": 0, "refused": [], "error": None, "token": st.invite}
     for entry in unsent(folder):
-        got = send_one(app, folder, entry)
+        got = send_one(app, folder, entry, st)
         ex = got["error"]
         gone = set(entry["photos"]) - set(got["left"])  # 送れた物、413 の一枚、端末から無くなった物
         if (
@@ -413,18 +499,21 @@ async def resend(app: App) -> None:
     """送り直しの一覧の物を送る（入り直しが通った後にも一度呼ぶ）。結果を話すに一行ずつ出す。"""
     from seed.app.talk import say
 
-    folder = app.folder
+    folder, st = app.folder, app.settings  # 記録と送り先は一緒に持つ（設計書 §5.28 の 5）
     if not app.settings.invite or not unsent(folder):
         return
     if app.state.get("hold_sending"):
         return  # 送っている最中。足した物は、その続きか次に送る
     app.state["hold_sending"] = True
     try:
-        out = await asyncio.to_thread(deliver, app, folder)
+        out = await asyncio.to_thread(deliver, app, folder, st)
     finally:
         app.state.pop("hold_sending", None)
     expired = out["error"] is not None and out["error"].status == 401  # token の期限切れか取り消し
-    if expired and forget_token(app, out["token"]):
+    forgot = expired and forget_token(app, out["token"], st)  # 断られた ID の token を消す（検-121）
+    if app.settings is not st:  # 送る間に ID を替えた。替えた先の話すに、前の ID の結果を出さない
+        return
+    if forgot:
         say(app, app.t("hold_expired"))
     if out["sent"]:
         say(app, app.t("hold_sent", n=out["sent"]))
@@ -449,17 +538,22 @@ async def connect(app: App) -> None:
     """「Claude と繋ぐ」: 10 分の窓を開け、Claude のアプリで connector を足す案内を出す。"""
     from seed.app.talk import say
 
-    used = app.settings.invite
+    st = app.settings
+    used = st.invite
     try:
         await app.call("connect_window")
     except ClientError as ex:
-        if ex.status == 401:
-            if forget_token(app, used):
-                say(app, app.t("hold_expired"))
-        else:
-            say(app, error_text(ex, app.lang, server=app.settings.server))
+        forgot = ex.status == 401 and forget_token(app, used, st)
+        if app.settings is not st:  # 待つ間に ID を替えた。替えた先の話すに出さない（検-121）
+            return
+        if forgot:
+            say(app, app.t("hold_expired"))
+        elif ex.status != 401:
+            say(app, error_text(ex, app.lang, server=st.server))
     else:
-        say(app, app.t("hold_connect_open", url=f"{app.settings.server}/mcp"))
+        if app.settings is not st:
+            return
+        say(app, app.t("hold_connect_open", url=f"{st.server}/mcp"))
     app.refresh()
 
 

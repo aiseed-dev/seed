@@ -286,10 +286,13 @@ def mark_refused(path: Path, word: str) -> None:
     path.with_suffix(".json").write_text(json.dumps(where, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def send_video_home(app: App, path: Path) -> str:
-    """動画と、同じ名の .json（撮った時と所）を家のサーバーへ。送れたら .json に sent（PC の上の置き場）を書く。"""
+def send_video_home(app: App, path: Path, settings=None) -> str:
+    """動画と、同じ名の .json（撮った時と所）を家のサーバーへ。送れたら .json に sent（PC の上の置き場）を書く。
+
+    settings は送り始めに持った設定（送る間に ID を替えても、前の ID の動画を新しい送り先へ送らない。設計書 §5.28 の 5）。
+    """
     where = _side(path)
-    with app.client() as c:
+    with app.client(settings) if settings is not None else app.client() as c:
         got = c.video(
             path, {k: v for k, v in where.items() if k not in ("sent", "tries")}, field=app.field_name or None
         )
@@ -337,17 +340,25 @@ async def send_pending_videos(app: App) -> None:
     pending: list[Path] = []
     hold = False
     used = ""
+    # 記録と設定は一緒に持つ（待つ間に ID を替えても、前の ID の動画を新しい送り先へ送らない。設計書 §5.28 の 5）。
+    # 設定を持たない小さな app（今のテストの偽物）は、家のサーバーとして扱う
+    settings = getattr(app, "settings", None)
+    root = app.folder.root
     try:
-        pending = await asyncio.to_thread(unsent_videos, app.folder.root)
+        pending = await asyncio.to_thread(unsent_videos, root)
         if not pending or not await home_server(app):
             return
-        # 設定を持たない小さな app（今のテストの偽物）は、家のサーバーとして扱う
-        settings = getattr(app, "settings", None)
+        if getattr(app, "settings", None) is not settings:  # 待つ間に開き直した。次に開いた所で送る
+            return
         hold = settings is not None and client.known_hold(settings.server)
         used = settings.invite if settings is not None else ""  # 送るのに使う token（401 の時に見る）
         for path in pending:
             try:
-                sent.append(await asyncio.to_thread(send_video_home, app, path))
+                sent.append(
+                    await asyncio.to_thread(
+                        send_video_home, app, path, *([settings] if settings is not None else [])
+                    )
+                )
             except ClientError as ex:
                 if ex.status == 422 and await asyncio.to_thread(count_try, path) >= VIDEO_TRIES:
                     await asyncio.to_thread(mark_refused, path, ex.word)  # 送り直しても通らなかった
@@ -378,7 +389,8 @@ async def send_pending_videos(app: App) -> None:
         ):  # token の期限切れか取り消し。入り直してもらう（検-098 の 3）
             from seed.app import hold_link
 
-            if hold_link.forget_token(app, used):  # その間に入り直した新しい token は消さない
+            # その間に入り直した新しい token は消さない。消すのは送り始めの ID の物（検-121）
+            if hold_link.forget_token(app, used, settings) and getattr(app, "settings", None) is settings:
                 app.toast(app.t("hold_expired"))
             return
         why = str(ex).split(": ", 1)[0] or type(ex).__name__

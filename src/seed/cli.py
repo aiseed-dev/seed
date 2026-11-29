@@ -2969,6 +2969,8 @@ def _main(args) -> int:
     quiet = args.command in ("skill-path", "marks", "origin", "grow") or readonly
     st = settings_mod.load(args.folder, create=not quiet)  # quiet は何も作らない
     st.pick = pick
+    # この命令の間の秘密は、この記録を持つ ID の物（Meta の鍵など、設定を渡さずに読む所も。ids.toml の今の ID ではない。検-120）
+    os.environ.setdefault(settings_mod.ENV_CREDENTIALS, str(st.credentials))
     from . import handbook
 
     set_handbook(handbook.load(st.records))  # 文の {place} と、手引きの key の名（設計書 §5.21）

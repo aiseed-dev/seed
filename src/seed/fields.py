@@ -2,7 +2,7 @@
 """畑の一覧 fields.toml（docs/記録の形.md §19、設計書 §5.8）。
 
 プロジェクトフォルダー（記録のフォルダー）一つが一つの畑。畑が二つ以上ある時は、名を付けて一覧に書き、切り替える。
-場所は SEED_FIELDS → ~/.config/seed/fields.toml。秘密は入れない（名とフォルダーと current だけ）。
+場所は SEED_FIELDS → 今の ID の置き場（ids.py。初めの ID は ~/.config/seed/fields.toml）。秘密は入れない（名とフォルダーと current だけ）。
 無ければ空の一覧で、今まで通り --folder / SEED_FOLDER / 既定 ~/seed。
 フォルダーを決める順: --folder > 今いるフォルダー（seed.toml がある時。Claude Code と同じ）
 > --field > current > SEED_FOLDER > 既定。
@@ -21,6 +21,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import ids as ids_mod
 from . import settings as settings_mod
 
 ENV_FIELDS = "SEED_FIELDS"
@@ -101,7 +102,11 @@ def _toml_str(v: str) -> str:
 
 
 def fields_path(path: Path | str | None = None) -> Path:
-    return Path(path or os.environ.get(ENV_FIELDS) or DEFAULT_FIELDS).expanduser()
+    """一覧の置き場。path → SEED_FIELDS → 今の ID の fields.toml（設計書 §5.28。初めの ID は ~/.config/seed/fields.toml）。"""
+    got = path or os.environ.get(ENV_FIELDS)
+    if got:
+        return Path(got).expanduser()
+    return ids_mod.current_dir() / ids_mod.FIELDS_FILE
 
 
 def load_fields(path: Path | str | None = None) -> Fields:
@@ -302,11 +307,12 @@ def _home_form(folder: Path) -> str:
         return str(folder)
 
 
-def remember_folder(folder: str | Path, path: Path | str | None = None) -> str:
+def remember_folder(folder: str | Path, path: Path | str | None = None, make_current: bool = True) -> str:
     """アプリで開いたフォルダーを一覧に覚え、current にして書く。畑の名を返す（Flet に依らない）。
 
     同じフォルダー（書き方が違っても）が一覧にあればその名を使い、無ければフォルダー名で足す。
     名が別のフォルダーで使われていれば「親の名/名」、それも使われていれば「名 2」「名 3」…。
+    make_current が偽なら、一覧に足すだけで current は替えない（ID を替える時の、開いていた記録。設計書 §5.28）。
     """
     given = Path(folder).expanduser()
     target = given.resolve()
@@ -331,6 +337,7 @@ def remember_folder(folder: str | Path, path: Path | str | None = None) -> str:
             name = f"{stem} {n}"
             n += 1
         fl.add(name, _home_form(given))
-    fl.use(name)
+    if make_current:
+        fl.use(name)
     save_fields(fl, path)
     return name

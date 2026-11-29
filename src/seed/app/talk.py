@@ -356,6 +356,10 @@ async def send_words(app: App, text: str) -> None:
     if via == "local":
         before = readings(app.folder)
         extra = {"fields": [f.root.name for f in app.fields]} if app.whole else {}  # 根で、畑の並びを添えて
+        if getattr(
+            app, "ident", ""
+        ):  # 窓の ID の秘密と畑の一覧を子に渡す（ids.toml の今の ID ではない。検-120）
+            extra["ident"] = app.ident
         try:
             reply, session = await asyncio.to_thread(
                 local.talk, app.folder, text, app.lang, app.state.get("claude_session"), **extra
@@ -560,20 +564,25 @@ async def find_home(app: App) -> None:
     """同じ Wi-Fi の PC（seed home）を探す。見つかれば URL を保存し、6 桁の招待コードを待つ。"""
     from seed import discover
 
+    st = (
+        app.settings
+    )  # 探す間に ID を替えても、押した時の ID に書く（替えた先の ID の送り先と token を替えない。検-121）
     url = await asyncio.to_thread(discover.find_home)
+    if app.settings is not st:  # 替えた先の話すには何も出さず、設定にも書かない（押した ID で探し直せる）
+        return
     if not url:
         say(app, app.t("home_not_found"))
         app.refresh()
         return
     app.state.pop("await_server", None)
     app.state.pop("await_key", None)
-    if url.rstrip("/") != app.settings.server_url:
-        app.settings.invite = ""  # 前のサーバーの token を見つけた PC へ送らない（検-093）
-    app.settings.server_url = url.rstrip("/")
-    app.settings.read = "server"
-    hold_link.forget_other(app)  # 前の URL の「預かり」の覚えを消す（検-110）
-    app.settings.save()
-    client.forget_home(app.settings.server)
+    if url.rstrip("/") != st.server_url:
+        st.invite = ""  # 前のサーバーの token を見つけた PC へ送らない（検-093）
+    st.server_url = url.rstrip("/")
+    st.read = "server"
+    hold_link.forget_other(app, st)  # 前の URL の「預かり」の覚えを消す（検-110）
+    st.save()
+    client.forget_home(st.server)
     app.state.pop("home_asked", None)
     app.state.pop("direct_messages", None)
     app.state["await_invite"] = True
@@ -592,7 +601,14 @@ async def take_invite(app: App, code: str) -> None:
     typed = "".join(code.split())
     line = app.t("talk_invite_set")
     if not family and settings_form.wants_claim(app, "", typed):
-        kind, got = await asyncio.to_thread(settings_form.claim_pickup, app, "", typed)
+        st = app.settings  # 替えを待つ間に ID を替えても、打った時の ID に token を置く（検-121）
+        kind, got = await asyncio.to_thread(settings_form.claim_pickup, hold_link.Pinned(app, st), "", typed)
+        if app.settings is not st:  # 替えた先の ID の物と画面には触らない
+            if kind != "error":
+                hold_link.fresh(app, st)  # その間に同じ置き場へ書かれた物を、古い st で消さない
+                st.invite = got["token"] if kind == "ok" else typed
+                hold_link.save_pinned(app, st)  # 戻った窓の設定にも置く（A → B → A。後の保存で消さない）
+            return
         if kind == "error":  # 何も保存しない。もう一度打てる
             app.state["await_invite"] = True
             say_error(app, got, server=app.settings.server)

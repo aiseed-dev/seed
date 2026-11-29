@@ -95,7 +95,7 @@ async def home_start(app: App, redraw: Callable[[], None] | None = None) -> None
         if redraw:
             redraw()
         return
-    child = await asyncio.to_thread(homerun.HomeChild.start, app.project, port)
+    child = await asyncio.to_thread(homerun.HomeChild.start, app.project, port, None, id_env(app))
     app.pc["home"], app.pc["show"] = child, False
     if redraw:
         redraw()
@@ -105,6 +105,16 @@ async def home_start(app: App, redraw: Callable[[], None] | None = None) -> None
         await asyncio.sleep(1)
         if redraw:
             redraw()
+
+
+def id_env(app: App) -> dict[str, str]:
+    """子に渡す、この窓の ID の秘密と畑の一覧（子はこの記録だけを受ける。ids.toml の今の ID は見ない。検-120）。"""
+    from seed import ids as ids_mod
+
+    return {
+        "SEED_CREDENTIALS": str(app.settings.credentials or ids_mod.credentials_file(app.ident)),
+        "SEED_FIELDS": str(ids_mod.fields_file(app.ident)),
+    }
 
 
 async def home_stop(app: App, redraw: Callable[[], None] | None = None) -> None:

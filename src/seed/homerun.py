@@ -81,8 +81,11 @@ class HomeChild(Remote):
         super().__init__(proc)
 
     @classmethod
-    def start(cls, project: Path, port: int = PORT, host: str | None = None) -> HomeChild:  # type: ignore[override]
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    def start(  # type: ignore[override]
+        cls, project: Path, port: int = PORT, host: str | None = None, env: dict[str, str] | None = None
+    ) -> HomeChild:
+        """立てる。env は足す環境（アプリの窓の ID の秘密と畑の一覧。設計書 §5.28、検-120）。"""
+        env = {**os.environ, **(env or {}), "PYTHONUNBUFFERED": "1"}
         proc = subprocess.Popen(
             command(project, port, host),
             cwd=project,
