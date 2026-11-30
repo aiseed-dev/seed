@@ -1,37 +1,39 @@
-# 預かり（seed hold）の Caddy（設計書 §5.27 の 2、3、5、「halo に置く間」）。見本。
-# 置く人: 作者（root の作業）。置き場: 預かりの機械の /etc/caddy/Caddyfile
-# <…> は置く時に置き換える印。証明書と鍵の中身はここに書かない（道だけ）。
-#
-# halo には、もう deploy/halo/Caddyfile（Glimmer と絵の口）が在る。Caddyfile の頭の全体の設定 { } は一つだけ
-# なので、halo では下の site を、その Caddyfile の後ろに足し、下の全体の設定の servers の塊を、その Caddyfile の
-# 全体の設定の中に足す（admin off と auto_https off は、もう在る）。
-# 置いたら: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile、systemctl restart caddy
+# halo の Caddy（設計書 §5.27 の E17、2、3、5）。見本。
+# 置く人: 作者（halo の利用者 niji、sudo）。置き場: halo の /etc/caddy/Caddyfile。
+# 今の Caddyfile（deploy/halo/Caddyfile。Glimmer の :11444 と絵の :11445）と丸ごと入れ替える。Glimmer と絵のサーバーは
+# 止めたままなので、この二つの口は要らない。手順は docs/預かりの配備.md の §1。
+# 証明書と鍵の中身はここに書かない（道だけ）。
+# 置いたら: sudo -u caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile、systemctl restart caddy
 # （admin off なので reload は使えない）。この repo を書いた機械に caddy は無く、validate はまだ走らせていない。
 #
+# 外からの道: Cloudflare（元のポートを 8443 に替える Origin Rules）→ 家の router の転送 → halo の 8443。
+# Caddy は 8443 一つで受け、名（SNI と Host）で各サービスへ渡す。Origin Rules はポートだけを替え、Host は替えないので、
+# 名はそのまま届く。
+#
+# Debian 13 の caddy の包みは 2.6.2。2.8 からの書き方（client_auth の trust_pool）は使わず、2.6 の
+# trusted_ca_cert_file で書いた（今の版の Caddy も、非推奨の警告を出して読む）。
+#
 # 文法は Caddy の公式の文書に合わせた:
-#   全体の設定 https://caddyserver.com/docs/caddyfile/options （admin off）
+#   全体の設定 https://caddyserver.com/docs/caddyfile/options （admin off、servers の strict_sni_host と timeouts）
 #   tls と client_auth https://caddyserver.com/docs/caddyfile/directives/tls
 #   reverse_proxy と unix の宛先 https://caddyserver.com/docs/caddyfile/directives/reverse_proxy
-#   header の defer https://caddyserver.com/docs/caddyfile/directives/header
+#   header の defer https://caddyserver.com/docs/caddyfile/directives/header （2.6.2 の headers/caddyfile.go にも在る）
+#   handle_errors https://caddyserver.com/docs/caddyfile/directives/handle_errors
+#   respond は、誤りの道の中で状態の番号を書かなければ、誤りの番号を返す（2.6.2 の staticresp.go）
 
 {
-	# 管理の口を閉じる。書かなければ localhost:2019 で開き、機械の中の過程（AI が動く dev も）が
-	# 設定を読み書き出来る（§5.27「halo に置く間」）
+	# 管理の口を閉じる。書かなければ localhost:2019 で開き、halo の中の過程（dev も）が設定を読み書き出来る
 	admin off
 	# 証明書は下の tls で手で渡す（Cloudflare の Origin CA）。ACME も、:80 の振り向けも使わない
 	auto_https off
 
-	# 途中で止めた繋ぎ、少しずつ送る本文を切る時間（検-101。公開の側の deb2 の配備 0-7 の 3 と同じ考え）。
-	# seed hold の uvicorn は、頭や本文の途中で止まった相手を待ち続けるので、前に立つ Caddy が切る。
-	# 預かりの site の聞く所（線の番地の 443）だけに掛ける。halo の今の Caddyfile（Glimmer と絵の口）の
-	# 全体の設定と一つにする時も、この servers の塊をそのまま足せば、ほかの口の時間は変わらない。
-	# 聞く所は、下の bind の番地と口に合わせる（合わないと掛からない）。
-	# read_body: 一番大きい本文は動画の塊（100 MB より小さい）。平均 1.4 Mbps の回線でも届く 10 分
-	# 文書: https://caddyserver.com/docs/caddyfile/options （servers の timeouts）
-	servers <halo の線の番地>:443 {
-		# 要求の Host が TLS の名（SNI）と違えば 421 で断る（検-097 の 4）。名乗りの証明書の確かめ（client_auth）が
-		# 在ると Caddy は自分で入れるが、明示しておく（文書の servers の strict_sni_host）
+	# 8443 の聞く所だけに掛ける。
+	servers :8443 {
+		# 要求の Host が TLS の名（SNI）と違えば 421 で断る（検-097 の 4）。名ごとに別の証明書で名乗りを確かめるので、
+		# ある名の TLS の上で、別の名の Host を送る形を通さない
 		strict_sni_host on
+		# 途中で止めた繋ぎ、少しずつ送る本文を切る時間（検-101）。
+		# read_body: 一番大きい本文は預かりの塊（100 MB より小さい）。平均 1.4 Mbps の回線でも届く 10 分
 		timeouts {
 			read_header 10s
 			read_body 10m
@@ -40,30 +42,20 @@
 	}
 }
 
-https://<預かりの名> {
-	# 聞くのは線（WireGuard）の halo の側の番地だけ。届くのは deb2 が流した Cloudflare からの繋ぎだけ
-	# （ufw-halo.md、nftables-deb2.nft）。線の口が先に立っていないと、この bind で Caddy の全部が起きないので、
-	# caddy.service を線の後に起こす（caddy-after-wghold.conf）
-	bind <halo の線の番地>
-
-	tls <Cloudflare の Origin CA の証明書の道> <その鍵の道> {
+# ---------------------------------------------------------------- 預かり（hold.aiseed.dev）
+https://hold.aiseed.dev:8443 {
+	tls /etc/caddy/tls/hold.aiseed.dev.pem /etc/caddy/tls/hold.aiseed.dev.key {
 		# 相手が Cloudflare の自分の zone である事を確かめる（名ごとの Authenticated Origin Pulls。§5.27 の 3）。
-		# Cloudflare に置いたのは作者の CA で署名した証明書。ここで信じるのは、その作者の CA だけ。
-		# Cloudflare の番地の一覧で絞るだけでは、ほかの Cloudflare の客からも来られる。
-		# deb2 に入った者が線の先へ直に繋いでも、この証明書（鍵は Cloudflare だけが持つ）を出せないので断られる
-		# trust_pool は Caddy 2.8 からの書き方（2.8.0 の release note の「Trusted CA providers are now modular」）。
-		# 置く前に caddy version で確かめる。Debian 13 の caddy の包みは 2.6.2（apt-cache policy caddy、11-28）で、
-		# trust_pool を読めない。その時は client_auth ごと外さずに、trust_pool の行を
-		#   trusted_ca_cert_file <作者の CA の証明書の道>
-		# に替える（今の版の Caddy も、非推奨の警告を出して読む。caddytls の connpolicy.go）
+		# Cloudflare に置いたのは、この名のためだけに作った CA で署名した証明書。CA の鍵は署名した後に消したので、
+		# この CA の証明書を新しく出せる者は居ない。Cloudflare の番地で絞るだけでは、ほかの Cloudflare の客からも来られる。
+		# halo の中の過程（dev）が 127.0.0.1:8443 に繋いでも、この証明書を出せないので断られる
 		client_auth {
 			mode require_and_verify
-			trust_pool file <作者の CA の証明書の道>
+			trusted_ca_cert_file /etc/caddy/tls/hold.aiseed.dev.aop-ca.pem
 		}
 	}
 
-	# 本文の大きさの上限。一番大きいのは動画の塊（100 MB より小さい。§5.27 の 27）。
-	# seed hold も口ごとに数えて断るが、ここで先に止めると大きな本文が seed hold まで届かない
+	# 本文の大きさの上限。seed hold も口ごとに数えて断るが、ここで先に止めると大きな本文が seed hold まで届かない
 	request_body {
 		max_size 100MB
 	}
@@ -77,13 +69,46 @@ https://<預かりの名> {
 		defer
 	}
 
+	# seed hold とは unix socket で話す。/run/seed-hold は seedhold と caddy の組だけが開ける（seed-hold.service）。
+	# 127.0.0.1 のポートにすると、halo にまた入れる様にした dev の過程からも直に届き、上の名乗りの確かめを通らない。
+	# seed hold は E1〜E17 の形に作り直してから置く。それまでは、この site は 502 を返す（下の handle_errors）
 	reverse_proxy unix//run/seed-hold/seed-hold.sock {
 		# 客の番地。この site に入れるのは Authenticated Origin Pulls を通った繋ぎ（Cloudflare）だけなので、
 		# Cloudflare が付けた CF-Connecting-IP を信じてよい（§5.27 の 3）。客が送ってきた X-Forwarded-For は
-		# 使わず、CF-Connecting-IP 一つに置き換えて渡す（seed hold の uvicorn は --forwarded-allow-ips=*）
+		# 使わず、CF-Connecting-IP 一つに置き換えて渡す
 		header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+	}
+
+	# Caddy が自分で作る誤りの答え（後ろが居ない 502、本文が大きすぎる 413 など）は、上の header を通らないので、
+	# ここでも no-store を付ける（§5.27 の 5 の「付いていない口が無い」）。本文は番号と短い名だけ
+	handle_errors {
+		header Cache-Control "no-store"
+		header -Server
+		respond "{err.status_code} {err.status_text}"
 	}
 
 	# 要求のログ（log）は書かない。書かなければ Caddy は要求ごとの行を残さない
 	# （道と query に、受け取りの印や人を見分ける物が載る事がある）
 }
+
+# ---------------------------------------------------------------- ほかのサービスを足す時（E17）
+# 名ごとに、Origin CA の証明書、名乗りの CA、利用者、systemd の単位、置き場を別にする。Cloudflare の側は、
+# cloudflare.md の表を、その名でもう一組置く。例（植物の名を返すサービス、§5.31。名と socket は置く時に決める）:
+#
+# https://<名>:8443 {
+# 	tls /etc/caddy/tls/<名>.pem /etc/caddy/tls/<名>.key {
+# 		client_auth {
+# 			mode require_and_verify
+# 			trusted_ca_cert_file /etc/caddy/tls/<名>.aop-ca.pem
+# 		}
+# 	}
+# 	header {
+# 		-Server
+# 		defer
+# 	}
+# 	reverse_proxy unix//run/<サービス>/<サービス>.sock
+# 	handle_errors {
+# 		header -Server
+# 		respond "{err.status_code} {err.status_text}"
+# 	}
+# }
