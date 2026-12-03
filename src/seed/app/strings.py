@@ -123,7 +123,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "plan_steps": "自分の Claude で栽培計画を立てる\n"
         "1. Claude Code で {folder} を開く。\n"
         "2. 手引き {skill} と 09 章を読ませる。\n"
-        "3. 「観察と place.md を読んで、plan.md の ## Plan を書いて。数字と混植は書かないで」と頼む。\n"
+        "3. 「観察と place.md を読んで、plan.md の ## Plan を書いて。数字は書かないで」と頼む。\n"
         "4. 書けたら、アプリの「話す」で「計画を見せて」と送ると見られます。決めたことは decided の行に。",
         "key_decided": "決めたこと",
         "key_cut": "刈り方",
@@ -1036,7 +1036,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "plan_steps": "Make the plan with your own Claude\n"
         "1. Open {folder} in Claude Code.\n"
         "2. Have it read the guide {skill} and chapter 09.\n"
-        '3. Ask: "Read the observations and place.md and write the ## Plan of plan.md. No figures, no mixed planting."\n'
+        '3. Ask: "Read the observations and place.md and write the ## Plan of plan.md. No figures."\n'
         '4. Then send "Show me the plan" in the app\'s Talk. Put what you decide under decided.',
         "key_decided": "Decided",
         "key_cut": "Cutting",
