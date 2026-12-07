@@ -56,7 +56,11 @@ module = "main.py"
 exclude = ["kagi", "seed/server", "seed_farm.egg-info"]
 
 [tool.flet.ios]
-dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "pillow", "httpx", "pyyaml"]
+dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "seed-media-pick", "pillow", "httpx", "pyyaml"]
+
+# 写真ライブラリーから選ぶ拡張は、この repo の中の物を組む（PyPI には出さない）
+[tool.flet.ios.dev_packages]
+seed-media-pick = "extensions/seed_media_pick"
 
 [tool.flet.ios.info]
 NSCameraUsageDescription = "畑の写真を撮ります。"
@@ -64,12 +68,17 @@ NSLocationWhenInUseUsageDescription = "撮った所を写真に書き込みま�
 ITSAppUsesNonExemptEncryption = false  # 使う暗号は HTTPS とパスキーだけ（設計書 §5.30 の 5）
 
 [tool.flet.android]
-dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "pillow", "httpx", "pyyaml"]
+dependencies = ["flet==1.1.0", "flet-camera==1.1.0", "flet-geolocator==1.1.0", "seed-media-pick", "pillow", "httpx", "pyyaml"]
+
+[tool.flet.android.dev_packages]
+seed-media-pick = "extensions/seed_media_pick"
 
 [tool.flet.android.permission]
 "android.permission.CAMERA" = true
 "android.permission.ACCESS_FINE_LOCATION" = true
 "android.permission.ACCESS_COARSE_LOCATION" = true
+# 写真の選び手の無い端末で、選んだ写真の中の場所を外さずに読む（extensions/seed_media_pick の setRequireOriginal）
+"android.permission.ACCESS_MEDIA_LOCATION" = true
 
 [tool.setuptools.packages.find]
 where = ["src"]

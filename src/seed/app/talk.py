@@ -672,10 +672,48 @@ async def add_photos(app: App, text: str) -> None:
         await add_picked(app, text, paths)
 
 
-async def add_picked(app: App, text: str, paths: list[Path]) -> None:
+async def add_library(app: App, text: str) -> None:
+    """スマートフォンの写真ライブラリーから選んで入れる（capture.library_available の時。撮るの横の印）。
+
+    入れ方は PC で選んだ時と同じ（add_picked）。選んだ写真の場所は写真の EXIF の物だけを使い、今いる所は使わない。
+    """
+    if app.whole:
+        app.show_projects()
+        return
+    try:
+        paths = await app.pick_library()
+    except Exception as ex:  # noqa: BLE001  選び手が開けない（端末の誤り）を一行で見せる
+        say(app, str(ex) or type(ex).__name__)
+        app.refresh()
+        return
+    try:
+        if paths:
+            await add_picked(app, text, paths, library=True)
+    finally:
+        await asyncio.to_thread(drop_picked, paths)
+
+
+def drop_picked(paths: list[Path]) -> None:
+    """写真ライブラリーから選んだ物の写し（端末の一時の場所 seed-pick/）を、入れ終わった後に消す。
+
+    元は写真ライブラリーに在る。前に落ちて残った古い写しも、同じ所から消す（bundle.clean_leftovers）。
+    """
+    from seed import bundle
+
+    for p in paths:
+        p.unlink(missing_ok=True)
+    for d in {p.parent for p in paths}:
+        if d.name == "seed-pick":
+            bundle.clean_leftovers(d, "*")
+
+
+async def add_picked(app: App, text: str, paths: list[Path], library: bool = False) -> None:
     """選んだ写真・動画・zip を入れる。動画は videos/ に置き、写真は日ごとに 6 枚ずつの観察にして順に読む。
 
     zip は記録のフォルダーの中の一時の場所に取り出し、終われば消す（作者 11-07「zipでまとめていれたいので」）。
+    library はスマートフォンの写真ライブラリーから選んだ時。撮った場所の無い写真の数を一行で言い、動画は撮る画面で
+    撮った物と同じに家のサーバーへ送る。HEIC は拡張が JPEG に直して渡すが、直せなかった物が来た時のために、
+    HEIC を開く部品（pillow-heif）の無いスマートフォンでは、ほかの写真を止めないよう先に外して一行で言う。
     """
     import shutil
     import tempfile
@@ -688,11 +726,16 @@ async def add_picked(app: App, text: str, paths: list[Path]) -> None:
     try:
         try:
             picked = await asyncio.to_thread(bundle.unpack, paths, tmp)
+            heic: list[Path] = []
+            if library and not photos.heic_ready():
+                heic = [p for p in picked.photos if p.suffix.lower() in photos.HEIC_SUFFIXES]
+                picked.photos = [p for p in picked.photos if p not in heic]
+            nowhere = await asyncio.to_thread(bundle.without_location, picked.photos) if library else []
             placed = []
             for v in picked.videos:
-                placed.append(
-                    await asyncio.to_thread(bundle.place_video, app.folder.root, v, v.is_relative_to(tmp))
-                )
+                # zip から出した物と、写真ライブラリーの写し（端末の一時の場所）は動かす。PC で選んだ元は写す
+                move = library or v.is_relative_to(tmp)
+                placed.append(await asyncio.to_thread(bundle.place_video, app.folder.root, v, move))
             groups = await asyncio.to_thread(bundle.photo_groups, picked.photos)
         except Exception as ex:  # noqa: BLE001  壊れた zip、大きすぎる、円盤が一杯、を本人に見せる
             say(app, app.t("bundle_bad", why=str(ex) or type(ex).__name__))
@@ -705,10 +748,16 @@ async def add_picked(app: App, text: str, paths: list[Path]) -> None:
         if picked.skipped:
             names = ", ".join(picked.skipped[:5]) + (" …" if len(picked.skipped) > 5 else "")
             say(app, app.t("bundle_skipped", n=len(picked.skipped), names=names))
+        if heic:
+            say(app, app.t("library_heic", n=len(heic)))
+        if nowhere:
+            say(app, app.t("library_no_location", n=len(nowhere)))
         if len(groups) > 1:
             say(app, app.t("bundle_groups", photos=len(picked.photos), n=len(groups)))
-        if not groups and not placed:
+        if not groups and not placed and not heic:
             say(app, app.t("bundle_nothing"))
+        if library and placed:
+            app.page.run_task(capture.send_pending_videos, app)  # 撮った動画と同じに、PC へ
         app.refresh()
         for i, g in enumerate(groups):
             await send(app, text if i == 0 else "", g)
@@ -1942,6 +1991,10 @@ def composer(app: App) -> ft.Control:
         if not app.state.get("pending"):
             await add_photos(app, take())
 
+    async def library_button(e) -> None:
+        if not app.state.get("pending"):
+            await add_library(app, take())
+
     box.on_submit = go
     shoot = capture.available(app.page)
     row: list[ft.Control] = [
@@ -1954,6 +2007,16 @@ def composer(app: App) -> ft.Control:
         box,
         ft.IconButton(ft.Icons.SEND, tooltip=t("talk_send"), on_click=go, disabled=busy),
     ]
+    if shoot and capture.library_available(app.page):  # 撮るの横に、写真ライブラリーから選ぶ印
+        row.insert(
+            1,
+            ft.IconButton(
+                ft.Icons.PHOTO_LIBRARY_OUTLINED,
+                tooltip=t("pick_library"),
+                on_click=library_button,
+                disabled=busy,
+            ),
+        )
     if to:
 
         def cancel_to(e) -> None:

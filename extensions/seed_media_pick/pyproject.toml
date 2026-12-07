@@ -1,0 +1,22 @@
+# スマートフォンの写真ライブラリーから、写真と動画を元のまま（撮った所と時の入ったまま）選ぶ Flet の拡張。
+# seed のスマートフォンのアプリだけが使う（repo の pyproject.toml の [tool.flet.ios] と [tool.flet.android] の
+# dependencies と dev_packages）。flet build が wheel の flutter/seed_media_pick/ を Flutter の部品として繋ぐ。
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seed-media-pick"
+version = "0.1.0"
+description = "Pick photos and videos from the phone's photo library with their location and time (seed)"
+requires-python = ">=3.10"
+license = "AGPL-3.0-or-later"
+dependencies = ["flet==1.1.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["seed_media_pick*", "flutter*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"*" = ["**/*"]

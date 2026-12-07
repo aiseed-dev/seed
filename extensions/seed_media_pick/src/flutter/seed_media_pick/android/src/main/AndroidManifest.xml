@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- 写真の選び手が無い端末で、写真の中の場所を外さずに読む（setRequireOriginal）。アプリの pyproject にも書く -->
+  <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+</manifest>

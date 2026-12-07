@@ -1,0 +1,22 @@
+name: seed_media_pick
+description: Pick photos and videos from the phone's photo library with their location and time (seed).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.2.3 <4.0.0'
+  flutter: ">=3.3.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flet: 1.1.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.aiseed.seed_media_pick
+        pluginClass: SeedMediaPickPlugin
+      ios:
+        pluginClass: SeedMediaPickPlugin

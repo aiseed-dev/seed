@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 import flet as ft
 
-from seed import photos
+from seed import bundle, photos
 
 if TYPE_CHECKING:
     from .main import App
@@ -52,6 +52,27 @@ def available(page: ft.Page) -> bool:
     except ImportError:
         return False
     return bool(getattr(page, "web", False)) or getattr(page, "platform", None) in MOBILE
+
+
+def media_pick():
+    """写真ライブラリーから選ぶ拡張（extensions/seed_media_pick）。スマートフォンのアプリにだけ入る。無ければ None。"""
+    try:
+        import seed_media_pick
+    except ImportError:
+        return None
+    return seed_media_pick
+
+
+def library_available(page: ft.Page) -> bool:
+    """写真ライブラリーから選べるか。スマートフォンのアプリで、拡張 seed_media_pick が入っている時だけ。
+
+    Flet の FilePicker（file_picker）は使わない。Android では ACTION_GET_CONTENT で開き setRequireOriginal を
+    呼ばないので写真の場所が消え、iPhone では HEIC を元のまま渡す（スマートフォンには HEIC を開く部品が無い）。
+    拡張は、Android では場所を求めて開き、iPhone では HEIC を EXIF の付いたまま JPEG に直して渡す。
+    """
+    if getattr(page, "web", False) or getattr(page, "platform", None) not in MOBILE:
+        return False
+    return media_pick() is not None
 
 
 def is_pc(app) -> bool:
@@ -272,11 +293,18 @@ def _side(path: Path) -> dict:
 
 
 def unsent_videos(root: Path) -> list[Path]:
-    """記録の videos/ の中で、まだ PC へ送っていない動画（.json に sent も refused も無い物）。古い順。"""
+    """記録の videos/ の中で、まだ PC へ送っていない動画（.json に sent も refused も無い物）。古い順。
+
+    写真ライブラリーから選んだ動画は元の形のまま（iPhone は .mov）置くので、bundle.VIDEO_EXT の形を全部見る。
+    """
     base = Path(root) / "videos"
     if not base.is_dir():
         return []
-    return sorted(p for p in base.glob("*/*.mp4") if not ({"sent", "refused"} & set(_side(p))))
+    return sorted(
+        p
+        for p in base.glob("*/*")
+        if p.suffix.lower() in bundle.VIDEO_EXT and not ({"sent", "refused"} & set(_side(p)))
+    )
 
 
 def mark_refused(path: Path, word: str) -> None:

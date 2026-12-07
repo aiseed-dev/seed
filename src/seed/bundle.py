@@ -6,7 +6,8 @@
 - zip の中からは写真と動画だけを取り出す。zip の中のフォルダーの道は使わず、名だけで一時の場所に書く（外に書かない）。
 - 写真は、撮った日ごとに 6 枚ずつの観察にする（一度に読める数）。
 - 動画は記録の videos/<日>/<時刻>.<拡張子> に置き、撮った時と所を同じ名の .json に書く。
-  時は動画の mvhd（UTC）、所は moov/udta/©xyz（標準のカメラが書く ISO 6709 の文字）。無ければファイルの時刻。
+  時は動画の mvhd（UTC）、所は moov/udta/©xyz（標準のカメラが書く ISO 6709 の文字）か、iPhone の書く
+  moov/meta の com.apple.quicktime.location.ISO6709。無ければファイルの時刻。
 """
 
 from __future__ import annotations
@@ -159,6 +160,19 @@ def photo_groups(paths: list[Path], size: int = GROUP) -> list[list[Path]]:
     return groups
 
 
+def without_location(paths: list[Path]) -> list[Path]:
+    """EXIF に撮った所（GPS）の無い写真。読めない物は入れない（import_photos がその理由を言う）。"""
+    out = []
+    for p in paths:
+        try:
+            info = photos.exif_info(p)
+        except Exception:  # noqa: BLE001  読めない物は場所の有無を言わない
+            info = None
+        if info is not None and not info.has_coord:
+            out.append(p)
+    return out
+
+
 # ---------------------------------------------------------------- 動画
 
 
@@ -186,7 +200,7 @@ ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 
 
 def mp4_where(path: Path) -> dict:
-    """動画の中の撮った時（mvhd、UTC → この PC の時刻）と所（©xyz）。読めない物は空。"""
+    """動画の中の撮った時（mvhd、UTC → この PC の時刻）と所（©xyz か QuickTime の meta）。読めない物は空。"""
     out: dict = {}
     try:
         with Path(path).open("rb") as f:
@@ -213,16 +227,63 @@ def mp4_where(path: Path) -> dict:
                             if k3 == b"\xa9xyz":
                                 f.seek(s3)
                                 raw = f.read(min(e3 - s3, 64))
-                                m = ISO6709.search(raw[4:].decode("ascii", "ignore"))
-                                if m:
-                                    lat, lon = float(m.group(1)), float(m.group(2))
-                                    if -90 <= lat <= 90 and -180 <= lon <= 180:
-                                        out["lat"], out["lon"] = lat, lon
+                                _put_place(out, raw[4:])
+                    elif k2 == b"meta" and "lat" not in out:
+                        _put_place(out, _quicktime_location(f, s2, e2))
                 break
     except (OSError, struct.error, IndexError, OverflowError, ValueError):
         # 頭の値が大きすぎて日付にできない物（OverflowError）も、読めない物としてその一本だけ外す（検-032）
         return out
     return out
+
+
+QT_LOCATION = b"com.apple.quicktime.location.ISO6709"
+
+
+def _put_place(out: dict, raw: bytes) -> None:
+    """ISO 6709 の文字（+34.0802+134.4454/）から緯度と経度を out に書く。範囲の外や読めない物は書かない。"""
+    m = ISO6709.search(raw.decode("ascii", "ignore"))
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if -90 <= lat <= 90 and -180 <= lon <= 180:
+            out["lat"], out["lon"] = lat, lon
+
+
+def _quicktime_location(f, start: int, end: int) -> bytes:
+    """moov/meta（QuickTime の形: hdlr、keys、ilst）の com.apple.quicktime.location.ISO6709 の値。無ければ空。
+
+    iPhone の動画は所を udta/©xyz でなくここに書く。keys は鍵の名の並び（1 から数える）、ilst はその番号を
+    箱の名にした値の箱で、中の data 箱の 8 バイト（型と言語）の後が文字。meta が版と印の 4 バイトで始まる
+    MP4 の形も読む。
+    """
+    f.seek(start)
+    if f.read(4) == b"\0\0\0\0":  # MP4 の形（版と印）。QuickTime の形は、すぐ子の箱
+        start += 4
+    index = 0
+    for kind, s, e in _boxes(f, start, end):
+        if kind == b"keys":
+            f.seek(s + 4)  # 版と印
+            count = struct.unpack(">I", f.read(4))[0]
+            pos = s + 8
+            for i in range(1, min(count, 256) + 1):
+                if pos + 8 > e:
+                    break
+                f.seek(pos)
+                size, _space = struct.unpack(">I4s", f.read(8))
+                if size < 8 or pos + size > e:
+                    break
+                if f.read(size - 8) == QT_LOCATION:
+                    index = i
+                pos += size
+        elif kind == b"ilst" and index:
+            for k2, s2, e2 in _boxes(f, s, e):
+                if k2 != struct.pack(">I", index):
+                    continue
+                for k3, s3, e3 in _boxes(f, s2, e2):
+                    if k3 == b"data" and e3 - s3 > 8:
+                        f.seek(s3 + 8)
+                        return f.read(min(e3 - s3 - 8, 64))
+    return b""
 
 
 def place_video(root: Path, src: Path, move: bool = False) -> Path:

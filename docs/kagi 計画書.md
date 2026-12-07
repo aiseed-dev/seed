@@ -61,7 +61,7 @@ aiai-tools（`/home/dev/dev/aiai-tools`。会社が外に預けている物を O
 
 | aiai-tools の物 | 何か | kagi との繋ぎ |
 |---|---|---|
-| `ninshou`（認証を PocketBase に集める。社員は Apple ID か Google ID） | 「管理できる人がいるか」の手順 1〜2 で、管理者の ID（ドメイン、DNS、サーバーの root と SSH、PocketBase の superuser、Forgejo、Apple と Google の開発者、ルーター、控えの置き場）を、何の管理者か・誰が持つか・二要素があるか・最後に確かめた日、で書き出す。パスワードと鍵は書かない。辞めた人や業者だけが持つ物を会社に伝える | **これは kagi の在庫表そのもの。** `inventory.toml` の `[[secret]]` の欄（id、kind、where、holder、role、expires、rotate_days）と同じ物で、ninshou は Markdown を会社のリポジトリ（`code`、Forgejo）に置くと言い、kagi は TOML で同じ場所に置ける。`kagi check inventory` が ninshou の「点検する」の道具になる。ninshou に無くて kagi にある物は、期限と回す周期の報告、走査、記録の連鎖 |
+| `ninshou`（認証を PocketBase に集める。社員は Apple ID か Google ID。2026-12-07 に PocketBase を使わない事にした） | 「管理できる人がいるか」の手順 1〜2 で、管理者の ID（ドメイン、DNS、サーバーの root と SSH、PocketBase の superuser、Forgejo、Apple と Google の開発者、ルーター、控えの置き場）を、何の管理者か・誰が持つか・二要素があるか・最後に確かめた日、で書き出す。パスワードと鍵は書かない。辞めた人や業者だけが持つ物を会社に伝える | **これは kagi の在庫表そのもの。** `inventory.toml` の `[[secret]]` の欄（id、kind、where、holder、role、expires、rotate_days）と同じ物で、ninshou は Markdown を会社のリポジトリ（`code`、Forgejo）に置くと言い、kagi は TOML で同じ場所に置ける。`kagi check inventory` が ninshou の「点検する」の道具になる。ninshou に無くて kagi にある物は、期限と回す周期の報告、走査、記録の連鎖 |
 | `tenken`（ネットワーク機器の毎日の点検。公表された弱点と自分の機器の一覧を突き合わせて知らせる） | ルーター、VPN 機器、スイッチの弱点の知らせ | kagi が持たない所。警察庁の「VPN 機器の 48% がパッチ未適用」に当たるのは tenken。kagi は在庫と口、tenken は機器の弱点、で隣り合う。kagi の `ports.toml` の `host` と tenken の機器の一覧は同じ名で揃える |
 | `kagi`（スマートロックの鍵を出す。民泊や事務所の扉に、本人確認の済んだ人へ期間付きの暗証番号） | 扉の鍵（Matter、RemoteLOCK、SwitchBot、igloohome、SESAME。Aliro 1.0 を見ている） | **名が同じ。** aiai-tools の kagi は扉の鍵を出す側（digitaldoor の層 1〜2 に近い）、seed の kagi は秘密の在庫と口と記録の側。中身は別で重ならないが、名が重なる。今は変えない（作者 11-06「変える必要はあるか」→ 無い）。理由: aiai-tools の kagi はスキルの文書で、`kagi` という命令も Python のパッケージも無い。seed の kagi は命令とパッケージ。同じ環境にぶつかる物が無い。変える必要が出るのは、二つが一つのリポジトリか一つの Python の環境に入る時か、aiai-tools の側に `kagi` の命令ができた時。その時は seed の側を `daicho`（台帳）にする |
 | `tryton`（ERP。Tryton 8.0 LTS、PostgreSQL、`trytond` は `localhost:8000`、Web の画面 sao、admin のパスワードは人が端末で打つ。日本語と日本の会計は別モジュール `aiai_ja`） | 売る・買う・在庫・会計・人を一つのデータベースで。モデルも権限も全部ファイル（Python と XML）に書かれる | 下に |
@@ -71,7 +71,7 @@ aiai-tools（`/home/dev/dev/aiai-tools`。会社が外に預けている物を O
 1. **口。** `trytond` は `localhost:8000` に聞くので、`ports.toml` に `host = "erp", port = 8000, bind = "127.0.0.1"` と書き、外から見えるのは前に置いた門（パスキーで入る逆向きの代理）だけにする（§5d の形 1。ERP は触らない）。画面 sao は Web なので、社員はスマートフォンからでも入れる。業務だけ Windows が要る理由が ERP には無い。
 2. **在庫表。** Tryton の秘密を `[[secret]]` に: PostgreSQL のパスワード（置き場 `erp:~/apps/tryton/…`）、`admin`、`trytond.conf` の session の鍵、控えの資格情報、門の鍵。値は書かない。
 3. **記録。** Tryton の管理者の操作（admin のパスワードを替えた、モジュールを足した、権限を変えた）は、その時に `kagi log add --action erp.admin` を一行。Tryton 自身の帳簿（確定した書類は書き換えず打ち消しで直す）と、kagi の記録（追記だけ）は同じ形で、繋ぐ必要は無く、並べて置く。
-4. **認証。** Tryton は自分の認証を持ち、PocketBase は他の道具にサインインを貸す側（OpenID Connect の提供者）にならない（ninshou が 2026-09-28 に確かめた）。だから門のパスキーと Tryton の ID の二段になる。一段にしたいなら、ninshou が挙げる Forgejo の OIDC か、Tryton の側の認証の差し替えで、どちらも aiai-tools の側の決め。
+4. **認証。** （2026-12-07: aiai-tools の ninshou は PocketBase を使わない事にした。下はその前の読み。）Tryton は自分の認証を持ち、PocketBase は他の道具にサインインを貸す側（OpenID Connect の提供者）にならない（ninshou が 2026-09-28 に確かめた）。だから門のパスキーと Tryton の ID の二段になる。一段にしたいなら、ninshou が挙げる Forgejo の OIDC か、Tryton の側の認証の差し替えで、どちらも aiai-tools の側の決め。
 
 **seed との繋ぎ（設計だけ、今は無い）。** 基本計画 §1 の「自給の次」（売る、加工、宿や教室）の貨幣の記録は ERP の側にある物で、seed は畑の側の記録。二つを繋ぐ物は「場所と年のロット」（基本計画 §6 の種のロット ↔ Tryton の在庫のロット `stock_lot`）。畑で採れた物のロットが ERP の在庫になり、売った記録がロットに付く。作るなら Tryton の別モジュール（aiai-tools の決まり「本体に手を入れず別のモジュールに」）で、seed の公開の記録の URL をロットに持たせる形。作るのは 11-08 の後。
 
@@ -103,3 +103,4 @@ aiai-tools（`/home/dev/dev/aiai-tools`。会社が外に預けている物を O
 - 2026-11-06 夜: §10 Linux の機械を入れる、動かす。§4 に機械と、認証と鍵の行。§5 に例外と「機械を変えない」。
 - 2026-11-06 夜: §10 に halo の実機、seed に要る理由（二つのアプリはひと組）、Flet の三つの画面。
 - 2026-11-06 夜: §10 に機械ごとの役（deb2 は公開、halo はデータベース、miniPC の問い）。入口の表とデータの置き場。
+- 2026-12-07: ninshou の行と §9 の認証に、PocketBase を使わない事にした一言（作者 12-07「seedのPocketBaseもやめるようにSeedの担当に連絡して」（aiai の管理者から））。

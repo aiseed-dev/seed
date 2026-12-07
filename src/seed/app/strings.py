@@ -30,6 +30,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "bundle_skipped": "写真でも動画でもない物 {n} 個は入れませんでした: {names}",
         "bundle_nothing": "写真も動画も見つかりませんでした。",
         "bundle_bad": "zip を開けませんでした（{why}）。",
+        # スマートフォンの写真ライブラリーから選ぶ
+        "pick_library": "写真ライブラリーから選ぶ",
+        "library_no_location": "写真 {n} 枚には撮った場所の情報が入っていませんでした。場所なしで入れます。",
+        "library_heic": "HEIC の写真 {n} 枚は JPEG に直せなかったので、入れていません。",
         # 畑に入っていない写真（設計書 §5.17）
         "loose_head": "どの畑にも入っていない写真が {n} 枚あります。",
         "loose_near": "{path} — {field}の観察から {m} m",
@@ -943,6 +947,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "bundle_skipped": "Left out {n} file(s) that are neither photos nor videos: {names}",
         "bundle_nothing": "No photos or videos found.",
         "bundle_bad": "Could not open the zip ({why}).",
+        "pick_library": "Choose from the photo library",
+        "library_no_location": "{n} photo(s) had no location. They are added without a place.",
+        "library_heic": "{n} HEIC photo(s) could not be turned into JPEG, so they were not added.",
         # photos that are not in any field (design §5.17)
         "loose_head": "{n} photo(s) are not in any field yet.",
         "loose_near": "{path} — {m} m from the observations of {field}",

@@ -27,7 +27,7 @@ from seed import handbook as handbook_mod
 from seed import ids as ids_mod
 from seed import lang
 from seed import settings as settings_mod
-from seed.app import gallery, pc_rows, plugins, talk, theme
+from seed.app import capture, gallery, pc_rows, plugins, talk, theme
 from seed.app.strings import s, set_handbook
 from seed.cli import prepare
 from seed.client import Client
@@ -123,6 +123,10 @@ class App:
         self.ident: str = ids_mod.ident_for(here)
         self.index: dict | None = None
         self.picker = ft.FilePicker()  # 参照を持っておく（無いと外される）
+        # 写真ライブラリーから選ぶ拡張の口（スマートフォン）。FilePicker と同じく、page の在るここで作って持つ
+        self.media_pick = None
+        if capture.library_available(page):
+            self.media_pick = capture.media_pick().MediaPick()
         # 準備の画面の状態（setup.py）: needs（足りない物）、checking、busy、login（子）、note。畑を替えても残す
         self.ready: dict = {"needs": [], "checking": False, "busy": None, "login": None, "note": ""}
         # 歯車の PC の行（pc_rows.py）: seed home の子と、新しくするの状態。畑を替えても残す（子はプロジェクトの根で立てる）
@@ -669,6 +673,23 @@ class App:
         if not paths:
             self.toast(self.t("pc_only"))
         return paths
+
+    async def pick_library(self) -> list[Path]:
+        """スマートフォンの写真ライブラリーから写真と動画を選び、その道を返す（capture.library_available の時）。
+
+        拡張 seed_media_pick が端末の一時の場所（seed-pick/）に写した物の道。数は一度の観察の数（bundle.GROUP）まで。
+        写しは入れ終わったら talk.add_library が消す。
+        """
+        from seed import bundle
+
+        mod = capture.media_pick()
+        if mod is None:
+            return []
+        if self.media_pick is None:
+            self.media_pick = mod.MediaPick()
+        got = await self.media_pick.pick(max=bundle.GROUP)
+        log.info("library: %s", [(x.get("kind"), x.get("original")) for x in got])
+        return [Path(x["path"]) for x in got if x.get("path")]
 
 
 def _then_set(handler, ev: asyncio.Event):
