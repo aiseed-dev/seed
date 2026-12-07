@@ -1,6 +1,6 @@
 # seed のサーバーの配備（Debian、Caddy、Cloudflare の後ろ）
 
-seed のサーバー（入口の頁、公開された記録、招待コードで開く読み取りと話す）を、Debian の機械に置く手順です。作者は自分の機械 deb2 に、この手順で置きます。root の作業は機械の持ち主がします。AI が動くアカウント（`dev`）は sudo を持たず、コードを置くだけです。
+seed のサーバー（入口の頁、公開された記録、招待コードで開く読み取りと話す）を、Debian の機械に置く手順です。作者は自分の機械 deb2 に、この手順で置きます。root の作業は機械の持ち主がします。AI が動くアカウント（`dev`）は sudo を持たず、機械の持ち主が決めた見る命令だけを打てます（2026-12-04 から）。コードを置くのも機械の持ち主で、`/opt/seed` の持ち主の `dev` として `sudo -u dev` を付けて打ちます。
 
 この機械に固有の事（ほかに載っているサイトと口、機械の今の形、前の形から移した記録、見つけた事）は公開しません。作者の手元に置いています。
 
@@ -8,16 +8,16 @@ seed のサーバー（入口の頁、公開された記録、招待コードで
 
 | アカウント | する事 | 読めない物 |
 |---|---|---|
-| `dev`（AI が動く） | `/opt/seed` にコードを置く（clone、pull、pip） | `/etc/seed` の下全部（鍵、招待コードの一覧、設定）、`/var/lib/seed` の台帳と記録 |
+| `dev`（AI が動く） | `/opt/seed` の持ち主。ssh で打てるのは決めた見る命令だけ（動いているコミット、サービスの様子、`/health` など。機械の `/usr/local/sbin/ai-readonly` が、文字列が全く同じ時だけ通す） | `/etc/seed` の下全部（鍵、招待コードの一覧、設定）、`/var/lib/seed` の台帳と記録 |
 | `seed`（サービス。ログインしない） | `seed.service` を動かす。`/var/lib/seed` の下を書く。`/opt/seed` は読むだけ | 鍵のファイルそのもの（`/etc/credstore/seed.*`、`/etc/seed/log-key`） |
-| root（作者） | 利用者を作る、鍵を置く、systemd、Caddy | — |
+| root（作者） | 利用者を作る、鍵を置く、systemd、Caddy、コードを置く・新しくする（`sudo -u dev` で） | — |
 
 鍵（Claude、Pl@ntNet、記録の署名）は鍵ごとに root だけが読めるファイル（600 root）に置き、systemd がサービスにだけ渡す。記録の署名の鍵（`/etc/seed/log-key`、0-1 で必ず作る）は `LoadCredential=`、Claude と Pl@ntNet の鍵（`/etc/credstore/seed.anthropic`、`/etc/credstore/seed.plantnet`）は `ImportCredential=`。`ImportCredential=` は無いファイルを飛ばすので、鍵が無くてもサービスは起き、鍵の要る口（読み取り、話す、草の名）は 503 で「準備中です」、入口の頁に一行が出る。鍵は後から置き、置いたら restart（`ImportCredential=` は systemd 254 から。Debian 13 は 257。`systemctl --version` の一行目で見る）。サーバーは `$CREDENTIALS_DIRECTORY` に鍵が在ればそれを、無ければ環境変数を読む（手元で動かす時とテスト）。`/etc/seed/env` には秘密でない設定（URL、置き場、上限、モデル）だけ。Web に出すのは入口、公開された記録、使い方の説明だけ（作者 11-06「Web 版は、マニュアル的なものだけにする」）。
 
 
 ## 0. 手順（上から順に。コピーして打てる形）
 
-順: debpc で `git push` → 0-1 から 0-7 → 0-8 の外からの確かめ。0-2 と 0-8 は dev（Claude）が、ほかは root がします。
+順: debpc で `git push` → 0-1 から 0-7 → 0-8 の外からの確かめ。0-8 の外からの確かめは Claude が手元の PC から、ほかは root がします。0-2 は `/opt/seed` の持ち主の `dev` として、root が `sudo -u dev` を付けて打ちます。
 
 ### 0-1. [root] サービスの利用者 seed、置き場
 
@@ -39,19 +39,43 @@ sudo test -e /etc/seed/log-key || sudo sh -c 'umask 077; head -c 32 /dev/urandom
 sudo ls -ld /opt/seed /var/lib/seed /var/lib/seed/* /etc/seed /etc/credstore /etc/seed/log-key
 ```
 
-`seed` はログインしない利用者（`nologin`）。`/opt/seed` はコードで、`dev` が置き、`seed` は読むだけ。`/var/lib/seed` の下（公開、載せる前の待ち `pending/`、token の台帳 `gate/`、操作の記録 `audit/`）の持ち主は `seed`。`public` は Caddy（ユーザー caddy）が読むので 755、`pending`、`gate`、`audit` は 700（`pending` はサーバーの人が読む前の物なので、Caddy には見せない。設計書 §5.18）。`/etc/seed` は root:seed 750 で、`dev` は中を見られない。`/etc/credstore` と `log-key` は root だけ（鍵の置き方は 0-3）。
+`seed` はログインしない利用者（`nologin`）。`/opt/seed` はコードで、`dev` の物（root が `sudo -u dev` で置く）。`seed` は読むだけ。`/var/lib/seed` の下（公開、載せる前の待ち `pending/`、token の台帳 `gate/`、操作の記録 `audit/`）の持ち主は `seed`。`public` は Caddy（ユーザー caddy）が読むので 755、`pending`、`gate`、`audit` は 700（`pending` はサーバーの人が読む前の物なので、Caddy には見せない。設計書 §5.18）。`/etc/seed` は root:seed 750 で、`dev` は中を見られない。`/etc/credstore` と `log-key` は root だけ（鍵の置き方は 0-3）。
 
-### 0-2. [dev] clone、.venv、テスト
+### 0-2. [root] clone、.venv、テスト（`dev` として）
 
 ```bash
-cd /opt/seed && git clone https://github.com/aiseed-dev/seed.git . && git log --oneline -1
+cd /opt/seed
 ```
 
 ```bash
-cd /opt/seed && python3 -m venv .venv && .venv/bin/pip install -q -e ".[server,lookup]" && .venv/bin/pip install -q pytest && .venv/bin/python -m pytest -q
+sudo -u dev git clone https://github.com/aiseed-dev/seed.git .
 ```
 
-`git log --oneline -1` が debpc の main の先頭と同じかを見る（push が済んでいるか）。`[server]` に使い方の頁の `markdown` が入る（`.venv/bin/python -c 'import markdown'` で確かめる）。テストは本物の鍵を使わない（Claude を呼ぶ所は差し替えてある）。サーバーには `flet`（アプリ）と `resvg_py`（図）と `qrcode` を入れないので、それらの要るテスト（test_app、capture、direct、loose、plugins、procedure_plugin、project は読み込めず、bundle・cli・home・grow・remote の一部が落ちる）はここでは通らない。サーバーのコードのテスト（test_server、test_talk_server、test_publish など）が通ればよい。11-08 の deb2: 568 通り、13 落ち（全部その理由）。pytest は `--basetemp=/var/tmp/seed-test -p no:cacheprovider` を付け、終わったら消す。
+```bash
+sudo -u dev git log --oneline -1
+```
+
+```bash
+sudo -u dev python3 -m venv .venv
+```
+
+```bash
+sudo -u dev .venv/bin/pip install -q -e ".[server,lookup]"
+```
+
+```bash
+sudo -u dev .venv/bin/pip install -q pytest
+```
+
+```bash
+sudo -u dev .venv/bin/python -m pytest -q --basetemp=/var/tmp/seed-test -p no:cacheprovider
+```
+
+```bash
+sudo rm -rf /var/tmp/seed-test
+```
+
+`git log --oneline -1` が debpc の main の先頭と同じかを見る（push が済んでいるか）。`[server]` に使い方の頁の `markdown` が入る（`.venv/bin/python -c 'import markdown'` で確かめる）。テストは本物の鍵を使わない（Claude を呼ぶ所は差し替えてある）。サーバーには `flet`（アプリ）と `resvg_py`（図）と `qrcode` を入れないので、それらの要るテスト（test_app、capture、direct、loose、plugins、procedure_plugin、project は読み込めず、bundle・cli・home・grow・remote の一部が落ちる）はここでは通らない。サーバーのコードのテスト（test_server、test_talk_server、test_publish など）が通ればよい。11-08 の deb2: 568 通り、13 落ち（全部その理由）。pytest の一時フォルダーは `/var/tmp/seed-test` に置き、終わったら消す。root のまま git や pip を打たない（`.venv` の中に root の物のファイルが出来て、次から `dev` の pip が書けなくなる）。
 
 ### 0-3. [root] 鍵、設定、招待コードの一覧を置く
 
@@ -101,10 +125,10 @@ sudo ls -l /etc/seed/ /etc/credstore/
 確かめ（鍵は dev からも seed からも直には読めない）:
 
 ```bash
-cat /etc/credstore/seed.anthropic; cat /etc/seed/invites.toml; ls /etc/seed
+sudo -u dev sh -c 'cat /etc/credstore/seed.anthropic; cat /etc/seed/invites.toml; ls /etc/seed'
 ```
 
-`dev` で打つ。三つとも `Permission denied`。
+三つとも `Permission denied`（`dev` は ssh では見る命令しか打てないので、root が `sudo -u dev` で確かめる）。
 
 ```bash
 sudo -u seed cat /etc/credstore/seed.anthropic; sudo -u seed cat /etc/seed/log-key
@@ -282,22 +306,22 @@ curl -s -o /dev/null -w '%{http_code}\n' https://seed.aiseed.dev/p/no-such-1   #
 
 置いてある deb2 に、人の層（パスキー）を足す手順。一つずつ打つ。設定のファイルは変えない（名は `/etc/seed/env` の `SEED_PUBLIC_URL` から取り、パスキーの台帳は token の台帳の隣 `/var/lib/seed/gate/passkeys.json` に出来る）。Caddy も変えない。
 
-[dev] コードを新しくする。
+[root] コードを新しくする（`dev` として）。
 
 ```bash
 cd /opt/seed
 ```
 
 ```bash
-git pull --ff-only
+sudo -u dev git pull --ff-only
 ```
 
 ```bash
-.venv/bin/pip install -q -e ".[server,lookup]"
+sudo -u dev .venv/bin/pip install -q -e ".[server,lookup]"
 ```
 
 ```bash
-.venv/bin/pip show webauthn
+sudo -u dev .venv/bin/pip show webauthn
 ```
 
 `Version: 3.0.1`（3 の版）と出れば部品が入った。
@@ -344,9 +368,9 @@ sudo -u seed /opt/seed/.venv/bin/seed passkey revoke "呼び名" --file /var/lib
 
 パスキーに移った人の招待コードは、`sudoedit /etc/seed/invites.toml` でその行を消す。行が残っている間は、その人は招待コードでも入れる。招待コードを数字 8 桁だけの物にしない（アプリが受け取りコードと取り違える）。
 
-## 3. 作る人（dev）の作業（更新のたび）
+## 3. 更新のたび
 
-- 更新: `cd /opt/seed && git pull --ff-only && .venv/bin/pip install -q -e ".[server,lookup]"` → root が `sudo systemctl restart seed`。restart の時に `site/`（入口、使い方の頁 `manual.html`、記録の頁）が書き直される。依存（`pyproject.toml` の extras）が変わった時は pip install が要る（11-08 夜の `markdown` もそう）。`deploy/` の unit を変えたときは 0-5 の `install` と `daemon-reload` も。Caddyfile を変えたときは `/etc/caddy/Caddyfile` の seed のブロックを手で置き換えて 0-7 の `validate` と `reload`。
+- 更新: root が `/opt/seed` で `sudo -u dev git pull --ff-only` と `sudo -u dev .venv/bin/pip install -q -e ".[server,lookup]"` を打ち、`sudo systemctl restart seed`（一つずつの手順は運用マニュアル §6）。Claude は後から、`dev` の見る命令で動いているコミットとサービスの様子を確かめる。restart の時に `site/`（入口、使い方の頁 `manual.html`、記録の頁）が書き直される。依存（`pyproject.toml` の extras）が変わった時は pip install が要る（11-08 夜の `markdown` もそう）。`deploy/` の unit を変えたときは 0-5 の `install` と `daemon-reload` も。Caddyfile を変えたときは `/etc/caddy/Caddyfile` の seed のブロックを手で置き換えて 0-7 の `validate` と `reload`。
 - 招待コードの失効: root が `sudoedit /etc/seed/invites.toml` で行を消すだけ（次の要求から効く。再起動は要らない）。dev はこのファイルを読めない。
 - 鍵を替える: root が `/etc/credstore/seed.<名>` を置き換え（`sudo sh -c 'umask 077; cat > /etc/credstore/seed.anthropic'`）、`sudo systemctl restart seed`。
 
