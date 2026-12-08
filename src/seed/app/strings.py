@@ -111,6 +111,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invite_unset": "招待コードを消しました。",
         "invite_status": "招待コード: {code}",
         "invite_none": "招待コードはまだありません。seed invite CODE で入れます（Discord で渡します）。",
+        "server_passkey": "草の名を調べるには、パスキーで入ってください（サーバーの /login）。招待コードでは使えません。",
         "server_invite": "招待コードが要ります（Discord で渡します）。「話す」の設定か seed invite CODE で入れてください。",
         # Pl@ntNet（設計書 §17）
         "identifying": "Pl@ntNet に送っています…",
@@ -1027,6 +1028,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invite_unset": "Invite code removed.",
         "invite_status": "Invite code: {code}",
         "invite_none": "No invite code yet. Set one with seed invite CODE (handed out on the Discord).",
+        "server_passkey": "To look up a plant name, sign in with a passkey (the server's /login). An invite code does not work for this.",
         "server_invite": "An invite code is needed (handed out on the Discord). Enter it in Talk's settings or with seed invite CODE.",
         # Pl@ntNet
         "identifying": "Sending to Pl@ntNet…",

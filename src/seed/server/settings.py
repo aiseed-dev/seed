@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import gate, passkey
-from .limits import GATE_BLOCK, GATE_TRIES, GATE_WINDOW, Tries
+from .limits import DAILY_IDENTIFY, GATE_BLOCK, GATE_TRIES, GATE_WINDOW, PER_PERSON_IDENTIFY, Tries
 
 REPO_SKILL_DIR = Path(__file__).resolve().parents[3] / "skill"
 
@@ -82,6 +82,10 @@ class Settings:
     # SEED_DAILY_TALKS、SEED_PER_TOKEN_TALKS。話す（/api/talk）の 1 日の回数。0 で閉じる（設計書 §7.6）
     daily_talks: int = 300
     per_token_talks: int = 60
+    # SEED_DAILY_IDENTIFY、SEED_PER_PERSON_IDENTIFY。草の名（/api/identify）の 1 日の回数。全体と、門が通した相手ごと。
+    # 全体は Pl@ntNet の一日 500 回より小さく（動かす人の分を残す）。0 で閉じる（limits.take_identify）
+    daily_identify: int = DAILY_IDENTIFY
+    per_person_identify: int = PER_PERSON_IDENTIFY
     plantnet_key: str | None = field(
         default=None, repr=False
     )  # Pl@ntNet の鍵（無ければ環境変数 PLANTNET_API_KEY）
@@ -146,6 +150,8 @@ class Settings:
             audit_path=Path(a).expanduser() if (a := os.environ.get(gate.ENV_AUDIT, "").strip()) else None,
             daily_talks=_int("SEED_DAILY_TALKS", 300),
             per_token_talks=_int("SEED_PER_TOKEN_TALKS", 60),
+            daily_identify=_int("SEED_DAILY_IDENTIFY", DAILY_IDENTIFY),
+            per_person_identify=_int("SEED_PER_PERSON_IDENTIFY", PER_PERSON_IDENTIFY),
             plantnet_key=credential(CRED_PLANTNET, "PLANTNET_API_KEY"),
             home=Path(h).expanduser() if (h := os.environ.get("SEED_HOME", "").strip()) else None,
             gate_tries=_int("SEED_GATE_TRIES", GATE_TRIES),

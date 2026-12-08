@@ -694,6 +694,7 @@ HOME_LIMITS = {
     "SEED_PER_IP_READS": "500",
     "SEED_DAILY_TALKS": "1000",
     "SEED_PER_TOKEN_TALKS": "500",
+    "SEED_PER_PERSON_IDENTIFY": "400",  # 草の名。使うのは本人だけなので、人ごとを全体（既定 400）に揃える
 }
 # 家のサーバーの繋ぎ（検-065）。uvicorn 0.54 を読んで確かめた事: limit_concurrency は、開いた繋ぎ（何も送らない物も
 # 数える）か走っている要求がこの数に達すると、新しい要求に 503 を返す（開けるファイルを使い切らない。止まった繋ぎが

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """上限（設計書 §7.3）。1 日の回数（token、IP、全体）と、usage から概算した 1 日の費用。
+草の名（Pl@ntNet）は全体、人ごと、番地ごとに別に数え、Pl@ntNet の残りが少なければ閉じる（設計書 §5.31）。
 もう一つ、門で間違えた回数（番地ごと、分の単位。Tries）と、記録に書く断った行の数（Denials）。
 番地は net_of で揃える（IPv6 は /64 で一つ。一人が持つ範囲なので、番地を替えて数を逃れられないように）。
 
@@ -28,6 +29,12 @@ PHOTO_MAX = 2 * 1024 * 1024
 PHOTOS_TOTAL_MAX = 8 * 1024 * 1024
 CONNECT_PER_IP = 5  # token 無しの一言
 CONNECT_PER_WHO = 5  # 門が通した相手（招待コードの呼び名。open なら番地）ごとの一言、1 日
+# 草の名（/api/identify）。Pl@ntNet の一日 500 回の枠のうち、サーバーで使うのは SEED_DAILY_IDENTIFY まで
+DAILY_IDENTIFY = 400  # 残りは動かす人の分（本人の PC の seed identify も同じ鍵なら同じ枠）
+# 人ごと（門が通した呼び名）の 1 日。人ごと × 使う人の数が DAILY_IDENTIFY に収まるように決める（20 × 20 人 = 400）
+PER_PERSON_IDENTIFY = 20
+# Pl@ntNet が返す今日の残り（remaining）がこれ以下なら、こちらの数えが残っていても閉じる（ほかの使い道の分を残す）
+PLANTNET_RESERVE = 50
 # 門で間違えた回数（Tries）の既定。SEED_GATE_TRIES、SEED_GATE_WINDOW、SEED_GATE_BLOCK（秒）で変えられる
 GATE_TRIES = 10  # GATE_WINDOW 秒の中でこの回数を間違えた番地を止める
 GATE_WINDOW = 600
@@ -134,16 +141,22 @@ class Limits:
     daily_usd: float
     daily_talks: int = 0  # 話す（/api/talk）の 1 日の回数。0 ならこの口は閉じる
     per_token_talks: int = 0  # 話すの、相手（招待コードか token）ごとの 1 日の回数
+    daily_identify: int = DAILY_IDENTIFY  # 草の名の 1 日の回数（全体）。0 ならこの口は閉じる
+    per_person_identify: int = PER_PERSON_IDENTIFY  # 草の名の、門が通した相手ごとの 1 日の回数
     day: str = ""
     by_token: Counter = field(default_factory=Counter)
     by_ip: Counter = field(default_factory=Counter)
-    lookups_by_ip: Counter = field(default_factory=Counter)
+    lookups_by_ip: Counter = field(default_factory=Counter)  # 照会。番地は net_of で揃える
+    identifies_by_who: Counter = field(default_factory=Counter)
+    identifies_by_ip: Counter = field(default_factory=Counter)  # 番地は net_of で揃える
     connects_by_ip: Counter = field(default_factory=Counter)
     connects_by_who: Counter = field(default_factory=Counter)
     connect_pairs: set = field(default_factory=set)  # （門の相手, 送り先）。同じ組は 1 日 1 回
     talks_by: Counter = field(default_factory=Counter)
     reads: int = 0
     talks: int = 0
+    identifies: int = 0
+    plantnet_remaining: int | None = None  # Pl@ntNet が最後に返した今日の残り。分からなければ None
     spent_usd: float = 0.0
     reserved_usd: float = 0.0  # 呼んでいる最中の見込み（日が変わっても消さない。直す時に戻す）
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -163,8 +176,12 @@ class Limits:
             self.connects_by_who.clear()
             self.connect_pairs.clear()
             self.talks_by.clear()
+            self.identifies_by_who.clear()
+            self.identifies_by_ip.clear()
             self.reads = 0
             self.talks = 0
+            self.identifies = 0
+            self.plantnet_remaining = None
             self.spent_usd = 0.0
 
     def _over_budget(self, reserve: float) -> bool:
@@ -217,12 +234,45 @@ class Limits:
         return Hold(self, reserve)
 
     def take_lookup(self, ip: str) -> None:
-        """照会（/api/lookup）の回数。外のサービスに出るので IP ごとに読みの 3 倍まで。"""
+        """照会（/api/lookup）の回数。外のサービスに出るので番地ごと（net_of）に読みの 3 倍まで。"""
+        net = net_of(ip)
         with self._lock:
             self._roll()
-            if self.lookups_by_ip[ip] >= self.per_ip_reads * 3:
+            if self.lookups_by_ip[net] >= self.per_ip_reads * 3:
                 raise LimitReached("ip")
-            self.lookups_by_ip[ip] += 1
+            self.lookups_by_ip[net] += 1
+
+    def take_identify(self, who: str, ip: str) -> None:
+        """草の名（/api/identify）の一回。照会とは別に数える。
+
+        全体（daily_identify。0 なら closed）、Pl@ntNet の残り（PLANTNET_RESERVE 以下なら reserve）、
+        門が通した相手 who ごと（per_person_identify）、番地ごと（net_of。照会と同じ読みの 3 倍）。
+        数えるのは呼ぶ前（読みと話すと同じ。Pl@ntNet が失敗しても一回）。外の枠は送った時に減るので。
+        """
+        net = net_of(ip)
+        with self._lock:
+            self._roll()
+            if self.daily_identify <= 0:
+                raise LimitReached("closed")
+            if self.identifies >= self.daily_identify:
+                raise LimitReached("daily")
+            if self.plantnet_remaining is not None and self.plantnet_remaining <= PLANTNET_RESERVE:
+                raise LimitReached("reserve")
+            if self.identifies_by_who[who] >= self.per_person_identify:
+                raise LimitReached("who")
+            if self.identifies_by_ip[net] >= self.per_ip_reads * 3:
+                raise LimitReached("ip")
+            self.identifies_by_who[who] += 1
+            self.identifies_by_ip[net] += 1
+            self.identifies += 1
+
+    def note_plantnet(self, remaining: int | None) -> None:
+        """Pl@ntNet が返した今日の残りを覚える（次の take_identify で見る）。返らなかった時は前の値のまま。"""
+        if remaining is None:
+            return
+        with self._lock:
+            self._roll()
+            self.plantnet_remaining = remaining
 
     def take_connect(self, ip: str) -> None:
         """token 無し（Web の閲覧ページ）の「一言を送る」の回数。IP ごとに 1 日 CONNECT_PER_IP 回。"""

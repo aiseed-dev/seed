@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""草の名を確かめる: Pl@ntNet（設計書 §17）。
+"""草の名を確かめる: Pl@ntNet（設計書 §5.31）。
 
 はじめて作物を作る人は、雑草か作物かが分からない（作者 11-04）。写真の種（species）の見分けは、専用の識別器が
 汎用の AI より当たるので、Pl@ntNet の API に写真を送って候補を取り、Claude の読みとは**別の行**として観察に足す。
@@ -7,12 +7,17 @@ Pl@ntNet の答えは「モデルの読み」で、出典付きの data 行で�
 
 鍵は環境変数 PLANTNET_API_KEY（本人の PC では本人の鍵。サーバーではサーバーの環境ファイル）。リポジトリ、会話、
 ログに入れない。鍵が無ければ送らず、Claude だけで読む。送るのは写真だけで、座標は送らない（縮めた JPEG は EXIF 無し）。
+サーバー（/api/identify）も、受けた写真を clean_photo で書き直してから送る（EXIF を落とす。古いアプリやほかの客が
+縮めずに送っても、座標が外に出ないように）。
+鍵は URL の引数（api-key）に載る。httpx は要求の URL を INFO でログに書くので、httpx のログは WARNING からにする。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
+import logging
 import math
 import os
 from dataclasses import dataclass, field
@@ -35,6 +40,14 @@ TIMEOUT = httpx.Timeout(60.0, connect=15.0)
 MAX_ANSWER_BYTES = 8 * 1024 * 1024
 ORGANS = ("leaf", "flower", "fruit", "bark", "auto")
 PREFIX = "Pl@ntNet"  # 行の文の頭。読みを置き換えてもこの行は残す（cli.keep_model_lines）
+# サーバーで書き直す時（clean_photo）。アプリは長辺 1568 に縮めて送る。大きな物は縮めて、開く記憶を抑える
+PHOTO_SIDE = 2048
+PHOTO_PIXELS_MAX = 60_000_000  # 開く前に見る画素の数の上限（server/publish.py と同じ値）
+PHOTO_QUALITY = 90
+
+# 鍵の入った URL を、root のログを INFO にしても書かせない（検-130）。httpcore も繋ぎの行を書くので揃える
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 # Pl@ntNet の commonNames に和名が無いときの補い。手引きの plants/ にある物と、作者の畑で出た物だけ
 JA_NAMES = {
@@ -99,6 +112,30 @@ class Identification:
     @property
     def best(self) -> Candidate | None:
         return self.candidates[0] if self.candidates else None
+
+
+def clean_photo(data: bytes) -> bytes:
+    """Pillow で開いて JPEG に書き直す（向きを画素に焼き、RGB、長辺 PHOTO_SIDE まで、EXIF 無し）。
+
+    座標などの EXIF を Pl@ntNet に渡さないため（公開の口の server/publish.clean_photo と同じ形）。
+    JPEG でない物、開けない物、画素の多すぎる物は IdentifyError（identify_rejected）。
+    """
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            if img.format != "JPEG":
+                raise IdentifyError("identify_rejected", "JPEG only")
+            if img.width * img.height > PHOTO_PIXELS_MAX:
+                raise IdentifyError("identify_rejected", "photo too large")
+            img.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))  # 縮めて読む（速く、少ない記憶で）
+            out = ImageOps.exif_transpose(img).convert("RGB")
+        out.thumbnail((PHOTO_SIDE, PHOTO_SIDE), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        out.save(buf, "JPEG", quality=PHOTO_QUALITY)  # exif を渡さない
+        return buf.getvalue()
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise IdentifyError("identify_rejected", "cannot open photo") from None
 
 
 def key_from_env() -> str | None:

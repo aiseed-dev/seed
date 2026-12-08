@@ -171,6 +171,10 @@ class Client:
                     )
                 if _error_word(r) == "token":  # 預かりが token を断った（期限切れ、取り消し。§5.27）
                     raise ClientError("hold_token", "the hold did not accept the token", None, r.status_code)
+                if "invite_list" in (r.text or ""):  # 招待コードの一覧の人は、草の名はパスキーで入ってから
+                    raise ClientError(
+                        "server_passkey", "this needs signing in with a passkey", None, r.status_code
+                    )
                 if "invite_required" in (r.text or ""):
                     raise ClientError("server_invite", "an invite code is needed", detail, r.status_code)
                 raise ClientError(

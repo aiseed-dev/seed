@@ -813,11 +813,21 @@ def test_head_and_robots(settings, calls):
 # ---------------------------------------------------------------- Pl@ntNet（設計書 §17）
 
 
+def _real_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (40, 120, 40)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
 def test_identify_endpoint(settings, calls, monkeypatch):
     from seed import identify as I
 
     c = client_for(settings)
-    files = [("photos", ("1.jpg", JPEG, "image/jpeg"))]
+    files = [("photos", ("1.jpg", _real_jpeg(), "image/jpeg"))]  # サーバーが Pillow で開いて書き直す
     monkeypatch.delenv(I.ENV_KEY, raising=False)
     r = c.post("/api/identify", data={"token": TOKEN}, files=files)
     assert r.status_code == 503 and r.json()["detail"] == ["草の名の照会は準備中です"]
@@ -852,9 +862,9 @@ def test_identify_endpoint(settings, calls, monkeypatch):
     )
     closed = client_for(replace(settings, open=False))
     assert closed.post("/api/identify", data={"token": TOKEN}, files=files).status_code == 403
-    assert (
-        closed.post("/api/identify", data={"token": TOKEN, "invite": INVITE}, files=files).status_code == 200
-    )
+    r = closed.post("/api/identify", data={"token": TOKEN, "invite": INVITE}, files=files)
+    # 招待コードの一覧の人は断る（token で入る）
+    assert r.status_code == 403 and r.json()["reason"] == "invite_list"
 
 
 # ---------------------------------------------------------------- 公開の座標（設計書 §5.2）

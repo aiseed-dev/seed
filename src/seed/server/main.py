@@ -231,6 +231,7 @@ DENIED = {
     "expired": "この招待コードは期限が切れた。パスキーで入った人は /login で入り直し、ほかの人は渡した人に新しい物を頼む",
     "revoked": "この招待コードは取り消された",
     "scope": "この招待コードでは、ここは使えない",
+    "invite_list": "草の名を調べるには、パスキーで入ってください（/login）。この招待コードでは使えません",
 }
 PAUSED = "今、受け付けを止めている（サーバーを動かす人が再開するまで）"
 NO_LEDGER = "このサーバーには token の台帳が無い（SEED_TOKENS）"
@@ -284,11 +285,14 @@ def _invite(
     need: tuple[str, ...] = ("member",),
     detail: str = "",
     note: bool = True,
+    vias: tuple[str, ...] | None = None,
 ) -> str | JSONResponse:
     """門。招待コードか token の呼び名。入れなければ 403 の答え（設計書 §7.5、§5.9）。
 
     need は入ってよい範囲（どれか一つを持っていれば通る）。通した事も断った事も記録に一行（token は書かない）。
     断った行は番地ごとに数で抑える（gate.Journal.deny）。
+    vias が在れば、その入り方（gate.Who.via）の人だけ通す。招待コードの一覧の人は invite_list で断る
+    （コードは正しいので間違えた回数には数えない。MISSES に無い）。家のサーバー（settings.home）では見ない。
     note が False なら通した行は書かない（結果の数を後で書く口のため。断った行は書く）。
     間違えた回数はここで数え、重ねた番地は止める（429）。6 桁の家のコードだけでなく token の門の全部に効かせる:
     門はこの一か所なので分ける方が複雑で、token は長い乱数なので正しい人が 10 分に 10 回間違える事はまず無い。
@@ -303,6 +307,9 @@ def _invite(
     if who is not None and "admin" not in who.scopes and not (who.scopes & set(need)):
         actor = _actor(who)  # 範囲の外は、分かった呼び名で書く
         who, why = None, "scope"  # admin は member の事も全部できる
+    if who is not None and vias and settings.home is None and who.via not in vias:
+        actor = _actor(who)
+        who, why = None, "invite_list"
     if who is None:
         settings.journal.deny(ip, actor, action, f"断った: {why}" + (f" {detail}" if detail else ""))
         _missed(settings, ip, why, action)
@@ -325,6 +332,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.daily_usd,
         settings.daily_talks,
         settings.per_token_talks,
+        daily_identify=settings.daily_identify,
+        per_person_identify=settings.per_person_identify,
     )
     client = anthropic.AsyncAnthropic(api_key=settings.api_key, timeout=180.0) if settings.api_key else None
 
@@ -726,7 +735,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/identify")
     async def api_identify(request: Request):
-        """草の名を Pl@ntNet で（設計書 §17）。サーバーの鍵 PLANTNET_API_KEY。写真は 1〜5 枚、JPEG。"""
+        """草の名を Pl@ntNet で（設計書 §5.31）。サーバーの鍵 PLANTNET_API_KEY。写真は 1〜5 枚、JPEG。
+
+        写真は書き直して EXIF を落としてから送る。回数は照会と別に、全体、門が通した相手ごと、番地ごと（limits.take_identify）。
+        """
 
         if (closed := _paused(settings)) is not None:
             return closed
@@ -751,7 +763,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except P.PublishError as e:
             return _error(400, "bad_token", detail=e.reasons)
         inv = form.get("invite")
-        who = _invite(settings, request, inv if isinstance(inv, str) else None, "identify")
+        who = _invite(
+            settings, request, inv if isinstance(inv, str) else None, "identify", vias=("token", "open")
+        )
         if not isinstance(who, str):
             return who
         uploads = [f for f in form.getlist("photos") if isinstance(f, UploadFile)]
@@ -760,9 +774,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         photos = [await f.read() for f in uploads]
         if any(len(p) > PHOTO_MAX for p in photos) or not all(p.startswith(JPEG_MAGIC) for p in photos):
             return _error(415, "jpeg_only")
+        try:  # 座標（EXIF）を外に出さない（検-129）。開けない物も 415
+            photos = await run_in_threadpool(lambda: [I.clean_photo(p) for p in photos])
+        except I.IdentifyError:
+            return _error(415, "jpeg_only")
         language = lang.normalize(str(form.get("language") or "")) or lang.FALLBACK
-        try:
-            limits.take_lookup(_client_ip(request))  # 外のサービスに出るので照会と同じ枠
+        ip = _client_ip(request)
+        try:  # 数えるのは門が通した相手（open なら番地）。フォームの token は送り手が選べるので使わない
+            limits.take_identify(who or f"ip:{net_of(ip)}", ip)
         except LimitReached as e:
             return _error(429, "limit", kind=e.kind)
         try:
@@ -770,6 +789,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except I.IdentifyError as e:
             status = {"identify_limit": 429, "identify_unreachable": 503}.get(e.word, 502)
             return _error(status, e.word, detail=[e.detail] if e.detail else None)
+        limits.note_plantnet(result.remaining)
         return {
             "plantnet": result.raw,
             "candidates": [
