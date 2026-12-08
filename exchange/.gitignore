@@ -1,0 +1,42 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE / editors
+.idea/
+*.iml
+*.swp
+.history/
+
+# Logs
+*.log
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Temporary files
+*.tmp
+*.bak
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# 第三者の著作物(カタログPDF等)はコミットしない
+kit/data/
+
+# vegitage-data の静的サイトはビルド生成物(正本は web/<地域>/ の Markdown)
+vegitage-data/web/site/
+
+.flet/
+
+# Dart / Flutter の生成物
+.dart_tool/
+
+# Flutter のビルド出力
+build/
