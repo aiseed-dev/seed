@@ -163,4 +163,4 @@ seed は、同じ作者の三つ目です。
 
 Discord「AI と一緒に自給農」: https://discord.gg/Q8pwMH2uTA
 
-ライセンス: AGPL-3.0-or-later（[LICENSE](LICENSE)）。iPhone と iPad の App Store（TestFlight を含みます）で配る時だけ、追加の許可があります（[APPSTORE.md](APPSTORE.md)）。
+ライセンス: AGPL-3.0-or-later（[LICENSE](LICENSE)）。iPhone と iPad の App Store（TestFlight を含みます）で配る時だけ、追加の許可があります（[APPSTORE.md](APPSTORE.md)）。貢献も、AGPL-3.0-or-later とこの追加の許可のもとで受けます（CLA は要りません）。
