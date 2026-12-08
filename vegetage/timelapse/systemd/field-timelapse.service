@@ -11,7 +11,7 @@ Description=畑の写真のタイムラプスを自動で作る(field-timelapse 
 
 [Service]
 Environment=PHOTOS=%h/Nextcloud/畑の写真
-Environment=TIMELAPSE=%h/dev/dev/vegetage/timelapse
+Environment=TIMELAPSE=%h/dev/seed/vegetage/timelapse
 ExecStart=/bin/sh -c 'exec "$TIMELAPSE/.venv/bin/field-timelapse" watch "$PHOTOS"'
 Restart=on-failure
 RestartSec=60

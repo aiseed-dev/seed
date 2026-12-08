@@ -1,7 +1,7 @@
 # Vegetage - 生きた伝統野菜&料理辞典 🌱
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Data License: CC BY-SA 4.0](https://img.shields.io/badge/Data%20License-CC%20BY--SA%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
+[![Data License: CC BY 4.0](https://img.shields.io/badge/Data%20License-CC%20BY%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by/4.0/)
 
 『Vegetage（ベジテージ）』へようこそ。
 このプロジェクトは、AIの力を借りて、世界中に眠る伝統野菜や伝統料理の「物語」を再発見し、未来へ繋ぐためのオープンなデータベースを構築する試みです。
@@ -44,8 +44,8 @@
 *   **Flutter Webアプリの開発:** 生成したデータを表示する、美しい辞典アプリを開発。
 *   **インフラ構築:** Google Compute Engine (GCE) 上に、Nginxを用いたWebサーバーを構築し、アプリをデプロイ。
 
-**▶ ライブデモはこちら:**
-https://aiseed.page
+**▶ 辞典:**
+https://vegetage.dev （2026-12 に aiseed.page から移った。aiseed.page は印刷した QR のために、飛ばすだけで残す）
 
 **▶ Zennでの開発記:**
 作成中
@@ -53,14 +53,15 @@ https://aiseed.page
 ## 📁 ディレクトリ構成
 
 ```
-frontend/vegetage/   Flutter アプリ(iOS / Android / Web)。アプリと野菜辞典が読む JSON は assets/data/
-web/                 aiseed.page の公開物。イタリア図鑑(italian/)・読みもの(pages/: 自然農法・連載)とビルダー(build_all.py → web/site/)
+frontend/vegetage/   Flutter アプリ(iOS / Android)。アプリと野菜辞典が読む JSON は assets/data/。Flet 版ができるまで残す
+web/                 vegetage.dev の公開物。イタリア図鑑(italian/)・読みもの(pages/: 自然農法・連載)とビルダー(build_all.py → web/site/)
+web/aiseed-page/     aiseed.page に置く、vegetage.dev へ飛ばすだけのサイト(印刷した QR の #/vegetables/<id> のため)
 research/            調査データ(deep_research・master_lists)とリサーチエージェント(src/)
-natural-farming/     自然農法のページの website 時代の控え(正本は web/pages/)
 timelapse/           畑の定点タイムラプス。スマホ手持ちの写真を特徴点マッチングで位置合わせして MP4 に
-data_processing/     ハッカソン版のデータ生成パイプライン(プロンプトと生成データ)
-docs/                設計・計画・手順書(aiseed.page の更新・公開は docs/aiseed-page-操作マニュアル.md)
+docs/                設計・計画・手順書(vegetage.dev と aiseed.page の更新・公開は docs/vegetage.dev-操作マニュアル.md)
 ```
+
+2026-12-08 に aiseed-dev/vegetage から seed の `vegetage/` へ、履歴なしで移した。ハッカソン版のデータ生成パイプライン(`data_processing/`)と、自然農法のページの website 時代の控え(`natural-farming/`)は移していない。どちらも aiseed-dev/vegetage の履歴に残る。
 
 ## 🛠️ 技術スタック
 
@@ -85,4 +86,6 @@ docs/                設計・計画・手順書(aiseed.page の更新・公開�
 ## 📜 ライセンス
 
 *   **ソースコード:** [GNU Affero General Public License v3.0](LICENSE)（2026-12-08 に GPL-3.0 から変更）
-*   **データ・コンテンツ:** [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
+*   **データ・コンテンツ:** [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/)（2026-12-08 に CC BY-SA 4.0 の書き方から統一）。次のフォルダーに LICENSE を置いている
+    *   `web/italian/`（イタリア図鑑の原稿）、`web/pages/`（読みものと写真）、`web/static/icons/`（野菜の絵）
+    *   `research/data/`（調査データ）、`frontend/vegetage/assets/data/`（辞典の JSON）

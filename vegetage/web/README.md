@@ -1,14 +1,14 @@
 # Vegetage Web — 操作ガイド
 
-更新から公開までの手順は [`../docs/aiseed-page-操作マニュアル.md`](../docs/aiseed-page-操作マニュアル.md)。
+更新から公開までの手順は [`../docs/vegetage.dev-操作マニュアル.md`](../docs/vegetage.dev-操作マニュアル.md)。
 ここはビルダーの仕様。
 
-## 全部まとめてビルド(aiseed.page の公開物)
+## 全部まとめてビルド(vegetage.dev の公開物)
 
 ```bash
-python3 web/build_all.py      # リポジトリ直下で → web/site/
-python3 web/check_site.py     # サイト内のリンク切れチェック
-python3 -m http.server 8099 --directory web/site   # 確認
+python3 vegetage/web/build_all.py      # seed の根で → vegetage/web/site/
+python3 vegetage/web/check_site.py     # サイト内のリンク切れチェック
+python3 -m http.server 8099 --directory vegetage/web/site   # 確認
 ```
 
 | ビルダー | 正本 | 出力 |
@@ -23,7 +23,7 @@ python3 -m http.server 8099 --directory web/site   # 確認
 
 自然農法・Light Farming・畑の記録・私たちのアプローチ・連載「リン資源枯渇と自然農法」。
 aiseed.dev から移したもので、**URL は aiseed.dev 時代と同じパス**にしてある
-(website 側の 301 を `/<パス>/* → https://aiseed.page/<パス>/:splat` で済ませるため)。
+(website 側の 301 を `/<パス>/* → https://vegetage.dev/<パス>/:splat` で済ませるため)。
 
 - `web/pages/<パス>.md` → `/<パス>/`、`web/pages/<パス>/index.md` → `/<パス>/`
 - 英語版は `web/pages/en/` に同じパスで置く。日英が揃っていれば言語切替リンクと hreflang が付く

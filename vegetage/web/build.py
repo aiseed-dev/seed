@@ -493,7 +493,7 @@ def build_index(articles: list[dict], out_dir: Path, cat: dict) -> None:
     )
 
 
-# ── Root index (aiseed.page のトップ) ─────────────────
+# ── Root index (vegetage.dev のトップ) ─────────────────
 def build_root_index():
     """サイトルート。2つのカタログ(野菜辞典・イタリア図鑑)と読みもの(自然農法・連載)への入口。"""
     (DIST_DIR / "index.html").write_text("""<!DOCTYPE html>
@@ -505,6 +505,7 @@ def build_root_index():
 <script>
   // ハッカソン版アプリ(Flutter)の URL を新しい辞典へ振り替える。
   // QR コードは https://aiseed.page/#/vegetables/<id> を指して印刷済み。
+  // aiseed.page は web/aiseed-page/ で vegetage.dev へ飛ばす(# の後はそのまま付いてくる)。
   // # 以降はサーバーに届かないので、_redirects ではなくここで処理する。
   (function () {
     var m = location.hash.match(/^#\\/vegetables(?:\\/([^?]+))?/);

@@ -15,7 +15,7 @@
 | `apps/shop/` | 販売用アプリ(Flutter: 店舗の出品管理・申込み対応) | AGPL-3.0-or-later(+App Store 追加許可) |
 | `admin/` | 運営管理(Flet・DB直結。公開APIに管理系は無い) | AGPL-3.0-or-later |
 | `docs/` | 仕様書(reps/)・規約草案 | — |
-| (移動済み) | 調査原稿 `vegitage-data/` は aiseed-dev/vegitage リポジトリへ移動(2026-07-08。取込: `backend/scripts/vegimport.py`) | CC BY 4.0 |
+| `../vegetage/web/italian/` | 調査原稿(イタリア野菜図鑑の正本)。seed の `vegetage/` にある(2026-12-08。元は vegitage-data。取込: `backend/scripts/vegimport.py`) | CC BY 4.0 |
 
 辞典コンテンツ(ユーザー投稿)は CC BY-SA 4.0。詳細は
 `backend/LICENSING.md`。
@@ -45,9 +45,9 @@ cd admin && flet run --web --port 8550
 # 軽量キット(ステップ1)
 cd kit && python ledger.py 台帳.xlsx --sample
 
-# イタリア野菜図鑑(静的サイト。web/site/ に生成、gitignore 済み)
+# イタリア野菜図鑑と辞典(静的サイト。seed の vegetage/web/site/ に生成、gitignore 済み。公開は vegetage.dev)
 pip install markdown pyyaml
-cd ../vegitage/vegitage-data/web && python3 build.py
+python3 ../vegetage/web/build_all.py
 ```
 
 ## コントリビュート

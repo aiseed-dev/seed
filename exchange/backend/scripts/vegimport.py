@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""vegitage-data(正本 Markdown)を辞典に取り込む。
+"""Vegetage の調査原稿(正本 Markdown)を辞典に取り込む。
 
-vegitage-data/web/<地域>/ の作物ごとの原稿(概要+history/cultivation/
+seed の vegetage/web/<地域>/ の作物ごとの原稿(概要+history/cultivation/
 cuisine)を、品種マスタ(承認済み)+辞典記事(公開リビジョン)として投入する。
-出典は vegitage-data(aiseed.dev, CC BY 4.0)。取り込み後の分類・品目の
+出典は Vegetage(vegetage.dev, CC BY 4.0。元は vegitage-data)。取り込み後の分類・品目の
 正規化は admin アプリで行う。再実行しても既存の作物はスキップする。
 
-実行: python scripts/vegimport.py [--root ../../vegitage/vegitage-data/web/italian]
+実行: python scripts/vegimport.py [--root ../../vegetage/web/italian]
 """
 
 import argparse
@@ -189,7 +189,7 @@ def run(
             if body:
                 content[section] = body
         content["sources"] = (
-            "vegitage-data(aiseed.dev)の調査原稿を基に作成(CC BY 4.0)。"
+            "Vegetage(vegetage.dev)の調査原稿を基に作成(CC BY 4.0)。"
         )
         revision = submit_revision(
             db, variety, IMPORT_USER, content, "vegitage-data から取込"
@@ -201,11 +201,11 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="vegitage-data を辞典へ取り込む")
+    parser = argparse.ArgumentParser(description="Vegetage の調査原稿を辞典へ取り込む")
     parser.add_argument(
         "--root",
         type=Path,
-        default=Path(__file__).parents[3] / "vegitage" / "vegitage-data" / "web" / "italian",
+        default=Path(__file__).parents[3] / "vegetage" / "web" / "italian",
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(

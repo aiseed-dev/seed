@@ -68,7 +68,7 @@
       │ web/build.py
 ④ web/site/italian/                   HTML（ビルド出力・.gitignore）
       │ cf-publish
-   Cloudflare Pages(aiseed.page/italian/…)
+   Cloudflare Pages(vegetage.dev/italian/…)
 ```
 
 ### 概要フロントマター（各作物の `web/italian/<作物>.md` 冒頭）

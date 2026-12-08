@@ -34,7 +34,7 @@ WEB_DIR = Path(__file__).resolve().parent
 PAGES_DIR = WEB_DIR / "pages"
 STATIC_DIR = WEB_DIR / "static"
 DIST_DIR = WEB_DIR / "site"
-SITE_URL = "https://aiseed.page"
+SITE_URL = "https://vegetage.dev"
 
 # ── Language strings ───────────────────────────────────
 NAV = {

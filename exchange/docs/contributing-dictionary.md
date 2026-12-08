@@ -21,7 +21,7 @@
 
 ### 2. 原稿ファイルで協力する(GitHub が使える方)
 
-正本は [aiseed-dev/vegitage](https://github.com/aiseed-dev/vegitage) リポジトリの `vegitage-data/web/<地域>/` の Markdown です。
+正本は [aiseed-dev/seed](https://github.com/aiseed-dev/seed) リポジトリの `vegetage/web/<地域>/` の Markdown です(2026-12-08 に aiseed-dev/vegetage から移りました)。
 
 - 概要: `<作物>.md` / 歴史: `history/<作物>.md` /
   栽培: `cultivation/<作物>.md` / 料理: `cuisine/<作物>.md`

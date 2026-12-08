@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gemini画像生成で野菜アイコンを一括作成"""
 
-import mimetypes
+import io
 import os
 import re
 import sys
@@ -11,12 +11,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[2]
+RESEARCH = Path(__file__).resolve().parents[2]   # vegetage/research
+ROOT = RESEARCH.parent                             # vegetage
 SRC_DIR = ROOT / "web" / "italian"
 OUT_DIR = ROOT / "web" / "static" / "icons"
 
-load_dotenv(ROOT / ".env")
+load_dotenv(RESEARCH / ".env")
 
 MODEL = "gemini-3-pro-image-preview"
 
@@ -91,10 +93,10 @@ def generate_icon(client_holder: list, name: str, latin: str, out_path: Path) ->
 
                 for part in chunk.candidates[0].content.parts:
                     if part.inline_data and part.inline_data.data:
-                        ext = mimetypes.guess_extension(part.inline_data.mime_type) or ".png"
-                        file_path = out_path.with_suffix(ext)
-                        file_path.write_bytes(part.inline_data.data)
-                        print(f"  ✓ {name} → {file_path.name}")
+                        # 公開の repo に入るので、WebP（品質 85）に縮めて置く
+                        img = Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
+                        img.save(out_path, "WEBP", quality=85, method=6)
+                        print(f"  ✓ {name} → {out_path.name}")
                         return True
             print(f"  ✗ {name}: 画像なし")
             return False
@@ -179,7 +181,7 @@ def main():
         if only and name not in only:
             continue
 
-        out_path = OUT_DIR / f"{name}.png"
+        out_path = OUT_DIR / f"{name}.webp"
 
         # 既存ファイルはスキップ (--force で上書き)
         if out_path.exists() and "--force" not in sys.argv:

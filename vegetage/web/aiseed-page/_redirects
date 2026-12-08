@@ -1,0 +1,6 @@
+# aiseed.page は vegetage.dev へ飛ばすだけ(2026-12-08、作者「aiseed.page の名は持ち続ける」)。
+# すべての道を、同じ道で vegetage.dev へ 301。
+# Cloudflare Pages では、置いたファイルより _redirects が先に効くので、トップの / もここで飛ぶ。
+# 印刷した QR の #/vegetables/<id> はサーバーに届かないが、ブラウザーは 301 の後も # の後を付けたまま
+# https://vegetage.dev/#/vegetables/<id> を開く。そこのトップの JS(web/build.py)が野菜の頁へ振り替える。
+/*  https://vegetage.dev/:splat  301

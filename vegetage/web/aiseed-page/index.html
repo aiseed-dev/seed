@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Vegetage は vegetage.dev に移りました</title>
+<meta name="robots" content="noindex">
+<link rel="canonical" href="https://vegetage.dev/">
+<script>
+// 印刷した QR は https://aiseed.page/#/vegetables/<id> を指している。
+// # の後はサーバーに届かないので、ここで vegetage.dev の同じ野菜の頁へ振り替える。
+(function () {
+  var to = "https://vegetage.dev";
+  var m = location.hash.match(/^#\/vegetables(?:\/([^?]+))?/);
+  if (m) {
+    if (!m[1]) { location.replace(to + "/vegetables/"); return; }
+    var id = decodeURIComponent(m[1]).trim().replace(/\s*[\\/]\s*/g, "-");
+    location.replace(to + "/vegetables/" + encodeURIComponent(id) + ".html");
+    return;
+  }
+  location.replace(to + location.pathname + location.search + location.hash);
+})();
+</script>
+</head>
+<body>
+<p>Vegetage は <a href="https://vegetage.dev/">vegetage.dev</a> に移りました。</p>
+</body>
+</html>

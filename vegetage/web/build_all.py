@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""aiseed.page の公開物をまとめてビルドする。
+"""vegetage.dev の公開物をまとめてビルドする。
 
   build.py       … イタリア図鑑(Markdown・69) → web/site/{index,italian/}
   build_dict.py  … 世界の伝統野菜辞典(JSON・332) → web/site/vegetables/

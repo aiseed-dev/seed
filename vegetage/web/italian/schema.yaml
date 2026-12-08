@@ -14,7 +14,7 @@
 
 label: イタリア野菜図鑑
 item_label: 品種
-url_base: /italian            # aiseed.page 配下
+url_base: /italian            # vegetage.dev 配下
 build: web/build.py
 output: web/site/italian
 preview_path: /italian/

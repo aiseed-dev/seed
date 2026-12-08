@@ -24,7 +24,7 @@
 
 ```bash
 sudo apt install ffmpeg                  # 入っていなければ
-cd timelapse
+cd vegetage/timelapse     # seed の根から
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
 .venv/bin/python -m pytest -q            # 4 passed なら OK
@@ -56,7 +56,7 @@ python3 -m venv .venv
 ## 使い方
 
 ```bash
-cd timelapse
+cd vegetage/timelapse     # seed の根から
 .venv/bin/field-timelapse build ~/Nextcloud/畑の写真          # 全部の被写体を処理
 .venv/bin/field-timelapse build ~/Nextcloud/畑の写真 --subject オリーブ1
 .venv/bin/field-timelapse status ~/Nextcloud/畑の写真         # 被写体ごとの状況
