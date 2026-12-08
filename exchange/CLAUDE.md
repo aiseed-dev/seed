@@ -37,6 +37,6 @@ CLAUDE.md にはそのディレクトリだけの決まりを書く。
 ## ライセンス
 
 - コードはすべて AGPL-3.0-or-later。iPhone・iPad の App Store 配布だけ
-  第7条の追加許可を付ける(`APPSTORE.md`、`backend/LICENSING.md`)
+  第7条の追加許可を付ける(リポジトリ直下の `APPSTORE.md`、`backend/LICENSING.md`)
 - PR は CLA なしで受ける(inbound=outbound)
 - 非公開の統合アプリ aiseed は作らない(2026-12-08)。MIT で切り出す部分も作らない

@@ -55,7 +55,7 @@ cd ../vegitage/vegitage-data/web && python3 build.py
 - **プルリクエストを歓迎します**。コードはすべて AGPL-3.0-or-later で、
   貢献も同じライセンスで受け入れます(inbound=outbound。CLA 不要)
 - iPhone・iPad の App Store 配布に限り、配布規約との衝突を避けるための
-  **追加許可**(AGPLv3 第7条)を付けています(`APPSTORE.md`。文面は
+  **追加許可**(AGPLv3 第7条)を付けています(リポジトリ直下の `APPSTORE.md`。文面は
   専門家レビュー前のたたき台)。iPhone 版に入るコードへの貢献は、
   この追加許可も付けたものとして受け入れます
 - 実装ルールは各ディレクトリの `CLAUDE.md` を参照(命名・してはいけないこと)

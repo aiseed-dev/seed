@@ -1,7 +1,7 @@
 # LICENSING — ライセンスと収益の方針
 
 **コードはすべて AGPL-3.0-or-later。iPhone・iPad の App Store 配布だけ
-追加許可を付ける(`APPSTORE.md`)。** 非公開の統合アプリ(aiseed)は
+追加許可を付ける(リポジトリ直下の `APPSTORE.md`)。** 非公開の統合アプリ(aiseed)は
 作らないことにした(2026-12-08)。MIT の部分を残す理由が無くなったので、
 core・admin・kit も AGPL にそろえた。
 
