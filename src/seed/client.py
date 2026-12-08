@@ -339,6 +339,17 @@ class Client:
             body["field"] = field
         return self._json(self._call("POST", "/api/talk", json=body))
 
+    def fields(self) -> dict:
+        """家の PC の畑の並び（GET /api/fields。設計書 §5.34 の 3）。{"fields": [名…], "current": 今の畑か空}。
+
+        招待コードは頭の行で送る（URL に秘密を載せない）。名は文字だけを受ける。
+        """
+        headers = {"x-seed-invite": self.invite} if self.invite else {}
+        data = self._json(self._call("GET", "/api/fields", headers=headers))
+        names = [n for n in data.get("fields") or [] if isinstance(n, str)]
+        cur = data.get("current")
+        return {"fields": names, "current": cur if isinstance(cur, str) else ""}
+
     def video(self, path, where: dict | None = None, field: str | None = None) -> str:
         """動画を家のサーバーへ送る（POST /api/video）。ファイルから少しずつ流す。PC の上の置き場（畑からの道）を返す。
 

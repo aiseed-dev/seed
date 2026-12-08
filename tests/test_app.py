@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import shutil
+import types
 
 import flet as ft
 import pytest
@@ -85,6 +86,12 @@ class FakePage:
 
     def run_task(self, fn, *args) -> None:  # 索引の読み込みなど。テストでは走らせない
         self.tasks.append(fn)
+
+
+def form_fields(app, dlg) -> tuple:
+    """歯車のフォームの外のサーバーの URL、招待コード、自分の鍵の欄（並びは端末の役で違う。設計書 §5.34 の 1）。"""
+    got = {c.label: c for c in dlg.content.controls if isinstance(c, ft.TextField)}
+    return got[app.t("form_url")], got[app.t("form_invite")], got[app.t("form_key")]
 
 
 def walk(control):
@@ -1063,25 +1070,65 @@ def test_settings_gear_opens_the_form_without_claude(app, seedfolder):
     assert isinstance(app.page.dialogs[-1], ft.AlertDialog)  # フォームが開く
 
 
-def test_settings_form_saves_url_invite_and_route(app, seedfolder, monkeypatch):
-    """歯車のフォーム: PC を探す → URL が入る → 招待コードと読む所を入れて保存。鍵と招待コードは伏せ字の欄。"""
-    from seed import discover
+def test_pc_settings_form_has_no_find_pc_and_saves_the_outside_server(app, seedfolder):
+    """PC のアプリの歯車: 受ける側の並び（スマートフォンから写真を受ける、Claude を呼ぶ所、自分の鍵、外のサーバー、
+    外の AI）。「PC を探す」と家の PC の欄は出さない（設計書 §5.34 の 1）。鍵と招待コードは伏せ字の欄。"""
+    app.show_settings()
+    dlg = app.page.dialogs[-1]
+    shown = texts(dlg.content)
+    assert app.t("set_find_home") not in shown and app.t("form_home") not in shown
+    assert not any(isinstance(c, ft.FilledTonalButton) for c in walk(dlg))
+    want = {app.t(k) for k in ("pc_home", "form_read", "form_server", "form_ai_title")}
+    heads = [x for c in dlg.content.controls for x in texts(c) if x in want]
+    assert heads == [app.t("pc_home"), app.t("form_read"), app.t("form_server"), app.t("form_ai_title")]
+    url, invite, key = form_fields(app, dlg)
+    assert invite.password and key.password
+    assert len([c for c in dlg.content.controls if isinstance(c, ft.TextField)]) == 3
+    url.value, invite.value = "https://seed.example/", " inv 0001 "
+    run(dlg.actions[-1].on_click(None))
+    assert app.settings.server_url == "https://seed.example" and app.settings.invite == "inv0001"
+    assert not app.settings.home_url
+    assert invite.value == "" and key.value == ""  # 値を部品に残さない
 
+
+def test_phone_settings_form_finds_the_pc_without_touching_the_outside_server(app, seedfolder, monkeypatch):
+    """スマートフォンの歯車: 家の PC、外のサーバー、Claude を呼ぶ所、自分の鍵、外の AI。「PC を探す」は家の PC の
+    欄（home_url）にだけ書き、6 桁は home_invite へ。server_url、invite、read は替えない（設計書 §5.34 の 2）。"""
+    from seed import discover
+    from seed import settings as settings_mod
+
+    app.page.platform = ft.PagePlatform.ANDROID
+    app.settings.server_url = "https://seed.example"
+    app.settings.invite = "inv-outside-0001"
+    app.settings.anthropic_key = "sk-ant-" + "x" * 30
+    app.settings.read = "key"
+    app.settings.save()
     monkeypatch.setattr(discover, "find_home", lambda *a, **k: "http://192.0.2.5:8800/")
     app.show_settings()
     dlg = app.page.dialogs[-1]
-    fields = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
-    url, invite, key = fields
-    assert invite.password and key.password
+    shown = texts(dlg.content)
+    want = {app.t(k) for k in ("form_home", "form_server", "form_read", "form_ai_title")}
+    heads = [x for c in dlg.content.controls for x in texts(c) if x in want]
+    assert heads == [app.t("form_home"), app.t("form_server"), app.t("form_read"), app.t("form_ai_title")]
+    assert app.t("form_home_none") in shown and app.t("pc_home") not in shown
+    got = {c.label: c for c in dlg.content.controls if isinstance(c, ft.TextField)}
+    code = got[app.t("form_home_code")]
+    assert code.password and code.keyboard_type == ft.KeyboardType.NUMBER
+    url, _invite, _key = form_fields(app, dlg)
     find = next(c for c in dlg.content.controls if isinstance(c, ft.FilledTonalButton))
     run(find.on_click(None))
-    assert url.value == "http://192.0.2.5:8800"
-    invite.value = " 483 271 "
-    save = dlg.actions[-1]
-    run(save.on_click(None))
-    assert app.settings.server_url == "http://192.0.2.5:8800"
-    assert app.settings.invite == "483271" and app.settings.read == "server"
-    assert invite.value == "" and key.value == ""  # 値を部品に残さない
+    saved = settings_mod.load(seedfolder)
+    assert saved.home_url == "http://192.0.2.5:8800"  # 見つけた時に書く
+    assert (saved.server_url, saved.invite, saved.read) == ("https://seed.example", "inv-outside-0001", "key")
+    assert url.value == "https://seed.example"  # 外のサーバーの欄は替わらない
+    assert app.t("form_home_now", url="http://192.0.2.5:8800") in texts(dlg.content)
+    code.value = " 483 271 "
+    run(dlg.actions[-1].on_click(None))
+    saved = settings_mod.load(seedfolder)
+    assert saved.home_invite == "483271" and saved.invite == "inv-outside-0001"
+    assert (saved.server_url, saved.read) == ("https://seed.example", "key")
+    assert code.value == ""  # 値を部品に残さない
+    assert "483271" not in (seedfolder / "seed.toml").read_text(encoding="utf-8")
 
 
 def test_settings_form_refuses_bad_values():
@@ -1239,3 +1286,56 @@ def test_published_card_asks_the_server_state(app, seedfolder):
         "my-field: 載っています。",
         "my-field: サーバーにはありません。",
     ]
+
+
+# ---- スマートフォンの言語（端末の言語。PC は seed.toml と OS の言語のまま）
+
+
+class DevicePage(FakePage):
+    """端末の情報を返す偽の page（Flet の get_device_info の locales）。"""
+
+    def __init__(self, platform, locales) -> None:
+        super().__init__()
+        self.platform = platform
+        self._locales = locales
+
+    async def get_device_info(self):
+        if isinstance(self._locales, Exception):
+            raise self._locales
+        return types.SimpleNamespace(locales=self._locales)
+
+
+def test_phone_takes_the_device_language_and_pc_keeps_its_own(seedfolder):
+    from seed.app import main as main_mod
+
+    phone = DevicePage(ft.PagePlatform.ANDROID, [ft.Locale("en", "US"), ft.Locale("ja", "JP")])
+    assert run(main_mod.device_language(phone)) == "en"
+    assert run(main_mod.device_language(DevicePage(ft.PagePlatform.IOS, [ft.Locale("ja", "JP")]))) == "ja"
+    pc = DevicePage(None, [ft.Locale("en", "US")])
+    assert run(main_mod.device_language(pc)) is None  # PC は聞かない
+    web = DevicePage(ft.PagePlatform.ANDROID, [ft.Locale("en", "US")])
+    web.web = True
+    assert run(main_mod.device_language(web)) is None  # 画面の確かめ用のブラウザも
+    broken = DevicePage(ft.PagePlatform.ANDROID, TimeoutError("no answer"))
+    assert run(main_mod.device_language(broken)) is None  # 取れなければ今まで通り
+
+    a = App(FakePage(), str(seedfolder))  # 環境の言語（ja）で seed.toml が作られる
+    toml = (seedfolder / "seed.toml").read_text(encoding="utf-8")
+    assert a.lang == "ja" and 'language = "ja"' in toml
+    b = App(phone, str(seedfolder), device_lang="en")
+    assert b.lang == "en" and b.settings.language == "en" and b.t("pick_library") != a.t("pick_library")
+    assert (seedfolder / "seed.toml").read_text(encoding="utf-8") == toml  # 端末の言語は書かない
+    assert App(FakePage(), str(seedfolder)).lang == "ja"  # PC は seed.toml のまま
+
+
+def test_phone_follows_a_language_change_while_open(seedfolder):
+    phone = DevicePage(ft.PagePlatform.ANDROID, [])
+    a = App(phone, str(seedfolder), device_lang="en")
+    drawn = phone.updated
+    a.locale_change(
+        ft.LocaleChangeEvent(name="locale_change", control=phone, locales=[ft.Locale("ja", "JP")])
+    )
+    assert a.lang == "ja" and a.settings.language == "ja" and a.device_lang == "ja"
+    assert phone.updated > drawn  # 描き直した
+    a.locale_change(ft.LocaleChangeEvent(name="locale_change", control=phone, locales=[]))
+    assert a.lang == "ja"  # 読めない並びでは替えない

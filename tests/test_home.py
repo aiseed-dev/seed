@@ -535,11 +535,19 @@ def test_find_home_sweeps_the_subnet_when_broadcast_is_dropped():
 
 
 def test_find_pc_button_saves_url_and_waits_for_the_code(seedfolder, monkeypatch):
+    """スマートフォンの「PC を探す」: 見つけた PC は家の PC の欄（home_url）にだけ書き、6 桁は home_invite へ。
+    外のサーバー（server_url、invite）と読む所には触らない（設計書 §5.34 の 2。12-08 に PC で消えた物）。"""
+    import flet as ft
+
     from seed import discover
     from seed.app import cards, talk
 
     monkeypatch.delenv("SEED_SERVER_URL", raising=False)
     app = phone_app(seedfolder)
+    app.page.platform = ft.PagePlatform.ANDROID
+    app.settings.invite = "inv-outside-0001"  # 外のサーバーの招待コード
+    app.settings.read = "key"
+    app.settings.save()
     button = next(
         c
         for c in cards.settings_card(app)
@@ -548,13 +556,27 @@ def test_find_pc_button_saves_url_and_waits_for_the_code(seedfolder, monkeypatch
     button.on_click(None)  # 探すのは別の仕事（run_task）。ここでは押せる事だけ
     monkeypatch.setattr(discover, "find_home", lambda *a, **k: "http://192.168.1.5:8800")
     asyncio.run(talk.find_home(app))
-    assert app.settings.server == "http://192.168.1.5:8800"
-    assert settings_mod.load(seedfolder).server_url == "http://192.168.1.5:8800"
-    assert app.state["await_invite"] and app.settings.read == "server"
+    saved = settings_mod.load(seedfolder)
+    assert app.settings.home_url == saved.home_url == "http://192.168.1.5:8800"
+    assert saved.server_url == settings_mod.DEFAULT_SERVER and saved.invite == "inv-outside-0001"
+    assert saved.read == "key"
+    assert app.state["await_invite"]
     assert app.state["talk"][-1]["text"] == app.t("home_found", url="http://192.168.1.5:8800")
     assert app.t("talk_hint_code") in __import__("test_app").texts(talk.view(app))
     asyncio.run(talk.send(app, " 483 271 "))
-    assert app.settings.invite == "483271" and not app.state["await_invite"]
+    saved = settings_mod.load(seedfolder)
+    assert saved.home_invite == "483271" and saved.invite == "inv-outside-0001"
+    assert not app.state["await_invite"]
+    assert app.settings.reader == "http://192.168.1.5:8800" and app.settings.reader_invite == "483271"
+
+
+def test_pc_settings_card_has_no_find_pc(seedfolder):
+    """PC のアプリの設定の札には「PC を探す」を出さない（PC が自分を見つけるため。設計書 §5.34 の 1）。"""
+    from seed.app import cards
+
+    app = phone_app(seedfolder)  # FakePage は PC
+    names = [getattr(c, "content", None) for c in cards.settings_card(app)]
+    assert "PC を探す" not in names
 
 
 def test_find_pc_not_found_says_so(seedfolder, monkeypatch):

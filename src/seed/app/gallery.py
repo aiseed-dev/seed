@@ -90,8 +90,9 @@ def day_rows(app: App, shown: list[photo.Shot], size: float) -> list[ft.Control]
 
 
 def view(app: App) -> ft.View:
-    # プロジェクト全体の時は畑ごと（設計書 §5.12）。部品は畑一つ分の app で作る（写真の道が畑の中なので）
-    parts = [(f.root.name, app.for_field(f)) for f in app.fields] if app.whole else [(None, app)]
+    # プロジェクト全体の時は畑ごと（設計書 §5.12）。部品は畑一つ分の app で作る（写真の道が畑の中なので）。
+    # 根に在る記録（畑を選ぶ前にスマートフォンに入った物。§5.34 の 3）も、見出しを付けて最後に
+    parts = [(n, app.for_field(f)) for n, f in app.whole_parts()] if app.whole else [(None, app)]
     observed_by = [(name, a, _observed(a)) for name, a in parts]
     observed = [x for _, _, obs in observed_by for x in obs]
     shots = [s for _, group in observed for s in group]

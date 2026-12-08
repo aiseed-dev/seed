@@ -262,6 +262,7 @@ def test_find_home_while_switching_leaves_the_new_id_alone(home, monkeypatch):
     assert not app.state.get("await_invite")
     a = settings_mod.load(home / "seed", create=False)
     assert a.server_url == HOLD and a.invite == "token-katei"  # 押した ID にも書かない（探し直せる）
+    assert not a.home_url and not b.home_url
 
 
 def test_find_home_without_switching_still_saves(home, monkeypatch):
@@ -270,9 +271,13 @@ def test_find_home_without_switching_still_saves(home, monkeypatch):
 
     app = make_app()
     monkeypatch.setattr(discover, "find_home", lambda: "http://192.0.2.10:8800")
+    before = (app.settings.server_url, app.settings.invite, app.settings.read)
     run(talk.find_home(app))
-    assert app.settings.server_url == "http://192.0.2.10:8800" and app.settings.read == "server"
-    assert app.state.get("await_invite")
+    # 家の PC の欄にだけ書く（外のサーバーと読む所は替えない。設計書 §5.34 の 2）
+    assert app.settings.home_url == "http://192.0.2.10:8800"
+    assert (app.settings.server_url, app.settings.invite, app.settings.read) == before
+    assert settings_mod.load(app.project, create=False).home_url == "http://192.0.2.10:8800"
+    assert app.state.get("await_invite") and app.state.get("invite_digits")
 
 
 class Refuse:

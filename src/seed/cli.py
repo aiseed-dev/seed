@@ -381,9 +381,10 @@ def read_on_server(
     from . import client, photos
 
     before = list(obs.reading)
-    home = client.is_home(st.server)
+    # 家の PC（home_url）が決まっていればそこへ、招待コードはその PC の物（設計書 §5.34 の 2）
+    home = st.to_home or client.is_home(st.reader)
     part = read_parts(folder, obs, home)
-    with client.Client(st.server, st.token, st.language, invite=st.invite) as c:
+    with client.Client(st.reader, st.token, st.language, invite=st.reader_invite) as c:
         reading = c.read(
             home_photos(folder, obs, sources) if home else photos.shrunk(folder, obs),
             part["center"],
@@ -918,8 +919,8 @@ def _sending_line(st: Settings, folder: Folder, obs: Observation, lg: str) -> st
 
     from . import client
 
-    host = urlparse(st.server).netloc or st.server
-    home = client.is_home(st.server)
+    host = urlparse(st.reader).netloc or st.reader
+    home = st.to_home or client.is_home(st.reader)
     part = read_parts(folder, obs, home)
     items = [
         s(f"send_item_{k}", lg)
@@ -1015,7 +1016,7 @@ def cmd_observe(st: Settings, args) -> int:
         except (ClientError, photos.PhotoError) as e:
             _err(error_text(e, lg))
             code = 2
-    elif how == "server" and not st.invite:
+    elif how == "server" and not st.reader_invite:
         # 招待コード（パスキーで受け取った token もここに入る）が無ければ、サーバーは断る。断られる前に写真と座標を
         # 出さない（検-041。設計書 §6 の 1、2）。観察のファイルは書く
         auto = not getattr(args, "server", False)
@@ -1023,11 +1024,11 @@ def cmd_observe(st: Settings, args) -> int:
         code = 2
     elif how == "server":
         try:
-            check_talk_server(st.server)
+            check_talk_server(st.reader)
             _out(_sending_line(st, folder, obs, lg))
             read_on_server(st, folder, obs)
         except (ClientError, photos.PhotoError) as e:
-            _err(error_text(e, lg, server=st.server))
+            _err(error_text(e, lg, server=st.reader))
             code = 2
     if "names" in obs.ask and not args.no_identify:
         _identify_and_report(st, folder, obs, None, None, quiet_if_unavailable=True)

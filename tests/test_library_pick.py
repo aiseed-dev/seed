@@ -252,6 +252,21 @@ def test_heic_that_could_not_be_turned_into_jpeg_is_left_out_without_stopping_th
     assert sent == [] and not any("見つかりませんでした" in t for t in said(app))
 
 
+def test_heic_the_extension_turned_into_jpeg_goes_in_with_its_place(app, ext, tmp_path, monkeypatch):
+    """拡張が HEIC を JPEG に直して渡した時（Android の ImageDecoder、iPhone の ImageIO）。HEIC を開く部品が無くても、
+    ほかの JPEG と同じに入り、撮った所と時が残る。直せなかった時の一行は出ない。"""
+    phone(app, ft.PagePlatform.ANDROID)
+    monkeypatch.setattr(photos, "heic_ready", lambda: False)
+    jpg = make_jpeg(picks(tmp_path) / "1765150000000-0-PXL_20261207_010203.jpg", taken="2026:12:07 10:02:03")
+    ext.picks = [jpg]
+    obs = no_reading(monkeypatch)
+    run(talk.add_library(app, ""))
+    kept = sorted(app.folder.photos.rglob("*.jpg"))
+    assert [p.relative_to(app.folder.photos).as_posix() for p in kept] == ["2026-12-07/100203.jpg"]
+    assert photos.exif_info(kept[0]).has_coord and [bool(o.location) for o in obs] == [True]
+    assert not any("直せなかった" in t or "撮った場所" in t for t in said(app))
+
+
 def test_pc_pick_is_unchanged_for_heic(app, tmp_path, monkeypatch):
     """PC で選んだ時（library でない）は、HEIC も今まで通り取り込みへ渡す（pillow-heif の有無はそこで言う）。"""
     monkeypatch.setattr(photos, "heic_ready", lambda: False)

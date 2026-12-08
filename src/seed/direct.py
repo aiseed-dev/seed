@@ -164,7 +164,8 @@ class ServerTransport:
 
     def send(self, messages: list[dict]) -> Reply:
         st = self.settings
-        with Client(st.server, st.token, st.language, invite=st.invite, transport=self.http) as c:
+        # 家の PC が決まっていればそこへ（設計書 §5.34 の 2）
+        with Client(st.reader, st.token, st.language, invite=st.reader_invite, transport=self.http) as c:
             data = c.talk(messages, field=self.field)
         self.model = str(data.get("model") or self.model)
         return Reply(

@@ -51,8 +51,9 @@ async def claude_to(app: App, via: str) -> str | None:
     if via == "key":
         return ANTHROPIC
     if via == "server":
-        server = app.settings.server
-        home = await asyncio.to_thread(client.is_home, server)  # URL ごとに一度だけ聞く（覚えている）
+        server = app.settings.reader  # 家の PC が決まっていればその PC（設計書 §5.34 の 2）
+        # 家の PC か。古い形は URL ごとに一度だけ聞く（覚えている）
+        home = app.settings.to_home or await asyncio.to_thread(client.is_home, server)
         return f"{'home' if home else 'server'} {server}"
     return None
 

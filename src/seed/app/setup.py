@@ -30,7 +30,7 @@ def is_pc(app: App) -> bool:
 
 
 def has_read(app: App) -> bool:
-    return bool(app.settings.invite or app.settings.anthropic_key)
+    return bool(app.settings.invite or app.settings.reader_invite or app.settings.anthropic_key)
 
 
 def state(app: App) -> dict:

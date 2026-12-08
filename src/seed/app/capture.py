@@ -68,7 +68,7 @@ def library_available(page: ft.Page) -> bool:
 
     Flet の FilePicker（file_picker）は使わない。Android では ACTION_GET_CONTENT で開き setRequireOriginal を
     呼ばないので写真の場所が消え、iPhone では HEIC を元のまま渡す（スマートフォンには HEIC を開く部品が無い）。
-    拡張は、Android では場所を求めて開き、iPhone では HEIC を EXIF の付いたまま JPEG に直して渡す。
+    拡張は、Android では場所を求めて開き、どちらも HEIC を EXIF の付いたまま JPEG に直して渡す。
     """
     if getattr(page, "web", False) or getattr(page, "platform", None) not in MOBILE:
         return False
@@ -320,7 +320,8 @@ def send_video_home(app: App, path: Path, settings=None) -> str:
     settings は送り始めに持った設定（送る間に ID を替えても、前の ID の動画を新しい送り先へ送らない。設計書 §5.28 の 5）。
     """
     where = _side(path)
-    with app.client(settings) if settings is not None else app.client() as c:
+    # 家の PC が決まっていれば、その PC とその PC の招待コードで（設計書 §5.34 の 2）
+    with app.client(settings, reader=True) if settings is not None else app.client() as c:
         got = c.video(
             path, {k: v for k, v in where.items() if k not in ("sent", "tries")}, field=app.field_name or None
         )
@@ -378,7 +379,7 @@ async def send_pending_videos(app: App) -> None:
             return
         if getattr(app, "settings", None) is not settings:  # 待つ間に開き直した。次に開いた所で送る
             return
-        hold = settings is not None and client.known_hold(settings.server)
+        hold = settings is not None and not settings.to_home and client.known_hold(settings.server)
         used = settings.invite if settings is not None else ""  # 送るのに使う token（401 の時に見る）
         for path in pending:
             try:

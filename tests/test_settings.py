@@ -93,6 +93,7 @@ def test_secrets_not_written_to_seed_toml(tmp_path, credentials_in_tmp):
         "token": s.token,
         "invite": "inv-fake-0001",
         "invite_url": s.server,  # 招待コードの組の URL（検-093）
+        "home_invite": "",  # 家の PC の招待コード（設計書 §5.34 の 2）
         "draw_token": "draw-fake-0001",
         "anthropic_key": "sk-fake-key-0001",
         "meta_key": "",

@@ -173,13 +173,16 @@ def say_error(app: App, ex: Exception, **kw) -> None:
 
 
 def routes(app: App) -> list[str]:
-    """今使える、Claude を呼ぶ所（順に: 手元の Claude Code、自分の鍵、サーバー）。サーバーは招待コードが在れば。"""
+    """今使える、Claude を呼ぶ所（順に: 手元の Claude Code、自分の鍵、サーバー）。サーバーは招待コードが在れば。
+
+    家の PC（home_url）が決まっていれば、サーバーはその PC で、その PC の招待コードが要る（設計書 §5.34 の 2）。
+    """
     out = []
     if local.available() is not None:
         out.append("local")
     if app.settings.anthropic_key:
         out.append("key")
-    if app.settings.invite:
+    if app.settings.reader_invite:
         out.append("server")
     return out
 
@@ -206,8 +209,13 @@ def can_talk(app: App) -> bool:
     return route(app) is not None
 
 
-def ask_invite(app: App) -> None:
+def ask_invite(app: App, home: bool = False) -> None:
+    """招待コードを頼む。home なら家の PC の 6 桁（次の一行は home_invite に入る。設計書 §5.34 の 2）。"""
     app.state["await_invite"] = True
+    if home:
+        app.state["invite_digits"] = True
+        say(app, app.t("home_code_ask", url=app.settings.home_url))
+        return
     say(app, app.t("talk_invite_ask"))
 
 
@@ -245,10 +253,11 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
     sources は撮った元の写真。家のサーバー（設計書 §5.13）にはそれを縮めずに送る。
     """
     via = read_via(app)
-    if via == "server" and not app.settings.invite:
-        ask_invite(app)
+    if via == "server" and not app.settings.reader_invite:
+        ask_invite(app, home=app.settings.to_home)
         return False
-    if via == "server" and hold_link.on_hold(app):  # 預かりに読む口は無い（設計書 §5.27 の 24）
+    # 預かりに読む口は無い（設計書 §5.27 の 24）。家の PC が決まっていれば読みはその PC へ（§5.34 の 2）
+    if via == "server" and not app.settings.to_home and hold_link.on_hold(app):
         say(app, app.t("hold_no_read"))
         return False
     hb = HB.load(app.folder)
@@ -267,7 +276,7 @@ async def read_obs(app: App, obs: Observation, sources: list[Path] | None = None
             extra = (sources,) if sources else ()  # 家のサーバーの時だけ撮った元を添える
             await asyncio.to_thread(read_on_server, app.settings, app.folder, obs, *extra)
     except (ClientError, photos.PhotoError) as ex:
-        say_error(app, ex, server=app.settings.server)
+        say_error(app, ex, server=app.settings.reader)
         return False
     obs.write(app.folder.observation_path(obs))
     return True
@@ -278,17 +287,20 @@ async def home_server(app: App) -> bool:
 
     預かり（設計書 §5.27）も True（カメラを出た時の動画は、預かりへも送る。client.video が塊で送る）。
     """
-    if await hold_link.hold_server(app):
+    if not app.settings.to_home and await hold_link.hold_server(app):
         return True
-    if read_via(app) != "server" or not app.settings.invite:
+    if read_via(app) != "server" or not app.settings.reader_invite:
         return False
+    if app.settings.to_home:  # 家の PC（home_url。設計書 §5.34 の 2）
+        return True
     return await asyncio.to_thread(client.is_home, app.settings.server)
 
 
 async def send_photos(app: App, paths: list[Path], text: str) -> bool:
     """写真を記録に取り込み、観察にして読む。取り込めたか（photos/ に写したか）を返す。"""
     # 預かりと覚えている人は、送れるか分からない時（網が無い、token が無い）も一覧に足して残す（検-110）
-    if hold_link.on_hold(app) or await hold_link.hold_server(app):
+    # 家の PC が決まっていれば、写真はその PC へ（設計書 §5.34 の 2）
+    if not app.settings.to_home and (hold_link.on_hold(app) or await hold_link.hold_server(app)):
         return await send_photos_hold(app, paths, text)
     # 家のサーバーへ送る時は、スマートフォンには読み用の小さな写しだけを残す（元は PC へ。seed.toml は変えない）
     home = await home_server(app)
@@ -372,7 +384,7 @@ async def send_words(app: App, text: str) -> None:
         app.state["claude_session"] = session
         add_reply(app, before, reply or app.t("talk_done"))
         return
-    if via == "server" and await hold_link.hold_server(app):
+    if via == "server" and not app.settings.to_home and await hold_link.hold_server(app):
         # 預かりに話す口（/api/talk）は無い。言葉は端末の記録に残し、Claude のアプリで話す案内を出す（§5.27 の 24）
         kept = note_words(app, text)
         say(app, (app.t("hold_words_kept") + "\n" if kept else "") + app.t("hold_talk"))
@@ -459,7 +471,7 @@ async def talk_direct(app: App, text: str, via: str) -> None:
         out = await asyncio.to_thread(direct.run, transport(app, via), desk, messages, text, stop)
     except ClientError as ex:
         # 使えなかった: 本人の言葉は観察に残し、理由を人の言葉で
-        reason = error_text(ex, app.lang, server=app.settings.server)
+        reason = error_text(ex, app.lang, server=app.settings.reader)
         if last_name(app) is not None and note_words(app, text):
             reason += "\n" + app.t("talk_noted")
         say(app, reason)
@@ -569,33 +581,25 @@ async def take_server(app: App, text: str) -> None:
 
 
 async def find_home(app: App) -> None:
-    """同じ Wi-Fi の PC（seed home）を探す。見つかれば URL を保存し、6 桁の招待コードを待つ。"""
-    from seed import discover
+    """同じ Wi-Fi の PC（seed home）を探す。見つかれば家の PC（home_url）に書き、6 桁の招待コードを待つ。
 
-    st = (
-        app.settings
-    )  # 探す間に ID を替えても、押した時の ID に書く（替えた先の ID の送り先と token を替えない。検-121）
-    url = await asyncio.to_thread(discover.find_home)
-    if app.settings is not st:  # 替えた先の話すには何も出さず、設定にも書かない（押した ID で探し直せる）
+    外のサーバー（server_url、invite）と読む所には触らない（設計書 §5.34 の 2）。探す間に ID を替えた時は、
+    替えた先の話すには何も出さず、設定にも書かない（押した ID で探し直せる。検-121）。
+    """
+    from seed.app import home_pc
+
+    kind, url = await home_pc.find(app)
+    if kind == "moved":
         return
-    if not url:
+    if kind == "none":
         say(app, app.t("home_not_found"))
         app.refresh()
         return
     app.state.pop("await_server", None)
     app.state.pop("await_key", None)
-    if url.rstrip("/") != st.server_url:
-        st.invite = ""  # 前のサーバーの token を見つけた PC へ送らない（検-093）
-    st.server_url = url.rstrip("/")
-    st.read = "server"
-    hold_link.forget_other(app, st)  # 前の URL の「預かり」の覚えを消す（検-110）
-    st.save()
-    client.forget_home(st.server)
-    app.state.pop("home_asked", None)
-    app.state.pop("direct_messages", None)
     app.state["await_invite"] = True
     app.state["invite_digits"] = True
-    say(app, app.t("home_found", url=app.settings.server))
+    say(app, app.t("home_found", url=url))
     app.refresh()
 
 
@@ -608,7 +612,15 @@ async def take_invite(app: App, code: str) -> None:
     app.state.pop("invite_digits", None)
     typed = "".join(code.split())
     line = app.t("talk_invite_set")
-    if not family and settings_form.wants_claim(app, "", typed):
+    if family:  # 家の PC の 6 桁は home_invite へ（外のサーバーの招待コードには触らない。設計書 §5.34 の 2）
+        from seed.app import home_pc
+
+        home_pc.put_code(app, typed)
+        say(app, line)
+        app.page.run_task(home_pc.fetch, app)  # 畑の並びを聞いて覚える
+        await read_unread(app)
+        return
+    if settings_form.wants_claim(app, "", typed):
         st = app.settings  # 替えを待つ間に ID を替えても、打った時の ID に token を置く（検-121）
         kind, got = await asyncio.to_thread(settings_form.claim_pickup, hold_link.Pinned(app, st), "", typed)
         if app.settings is not st:  # 替えた先の ID の物と画面には触らない
@@ -634,6 +646,11 @@ async def take_invite(app: App, code: str) -> None:
         await hold_link.resend(app)
         app.refresh()
         return
+    await read_unread(app)
+
+
+async def read_unread(app: App) -> None:
+    """一番新しい観察がまだ読めていなければ読む（招待コードを入れた後）。"""
     name = last_name(app)
     if name is None:
         return
@@ -1248,12 +1265,12 @@ def add_month(out: list[ft.Control], turn: Turn, month: str | None) -> str | Non
 def whole_conversation(app: App, items: list[dict], hide: set[str]) -> list[ft.Control]:
     """プロジェクト全体: 畑ごとの見出しとその畑のやり取り、その後にこの窓で話した物（設計書 §5.12）。"""
     out: list[ft.Control] = []
-    for f in app.fields:
+    for name, f in app.whole_parts():  # 畑ごと、その後に根に在る記録（§5.34 の 3）
         fa = app.for_field(f)
         field_turns = turns(f)
         if not field_turns:
             continue
-        out.append(theme.subheading(f.root.name))
+        out.append(theme.subheading(name))
         month = None
         for turn in field_turns:
             month = add_month(out, turn, month)

@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-from test_app import App, FakePage, texts
+from test_app import App, FakePage, form_fields, texts
 
 from seed import client
 from seed.app import talk
@@ -161,7 +161,8 @@ def test_family_code_never_claims(app, server):
     app.state["await_invite"] = True
     app.state["invite_digits"] = True
     run(talk.take_invite(app, "12345678"))  # 家のサーバーを待つ間は、8 桁でも替えに行かない
-    assert server.calls == [] and app.settings.invite == CODE
+    # 家の PC の招待コード（home_invite）に入り、外のサーバーの招待コードには触らない（設計書 §5.34 の 2）
+    assert server.calls == [] and app.settings.home_invite == CODE and not app.settings.invite
 
 
 def test_six_digits_and_other_codes_never_claim(app, server):
@@ -181,9 +182,8 @@ def test_known_home_never_claims(app, server):
 def form(app):
     app.show_settings()
     dlg = app.page.dialogs[-1]
-    import flet as ft
 
-    _url, invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
+    _url, invite, _key = form_fields(app, dlg)
     return dlg, invite
 
 

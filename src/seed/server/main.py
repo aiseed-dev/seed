@@ -624,6 +624,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         log.info("video home bytes=%d", path.stat().st_size)
         return {"path": path.relative_to(folder.root).as_posix()}
 
+    @app.get("/api/fields")
+    async def api_fields(request: Request):
+        """家の PC の畑の並びと今の畑（家のサーバーだけ。設計書 §5.34 の 3）。スマートフォンの畑を選ぶ板に出す。
+
+        招待コードは頭の行（X-Seed-Invite）で受ける。畑を作る口は無い（作るのは PC だけ）。
+        """
+        if home is None:
+            return _error(404, "not_found")
+        who = _invite(settings, request, request.headers.get("x-seed-invite"), "fields")
+        if not isinstance(who, str):
+            return who
+        return await run_in_threadpool(H.field_list, home)
+
     async def _talk_home(body: dict, who: str, code: str | None, ip: str) -> JSONResponse | dict:
         """家のサーバーの話す。最後の本人の言葉を、その畑のフォルダーで PC の Claude Code に渡す。"""
         from .. import client as CL

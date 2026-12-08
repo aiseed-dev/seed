@@ -50,6 +50,19 @@ def os_language() -> str | None:
     return None
 
 
+def from_locales(locales) -> str | None:
+    """端末の言語の並び（Flet の Locale か、language_code を持つ dict。先が優先）→ 初めの読める言語。無ければ None。
+
+    スマートフォンには上の環境変数も locale も無いので、アプリは端末の並び（page.get_device_info の locales）から取る。
+    """
+    for loc in locales or []:
+        code = loc.get("language_code") if isinstance(loc, dict) else getattr(loc, "language_code", None)
+        v = normalize(code) if isinstance(code, str) and code != "und" else None
+        if v:
+            return v
+    return None
+
+
 def default_language(configured: str | None = None) -> str:
     """設定 → OS → en。"""
     return normalize(configured) or os_language() or FALLBACK

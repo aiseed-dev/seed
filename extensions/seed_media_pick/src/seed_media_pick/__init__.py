@@ -5,7 +5,9 @@
 - iPhone: Apple の写真の選び手（PHPicker）。写真は元の形で受け、JPEG はそのまま、HEIC などは ImageIO で
   JPEG に直す（EXIF と GPS を写したまま）。動画はそのまま写す。
 - Android: 写真の選び手（ACTION_PICK_IMAGES）に位置を求める印を付けて開く。無い端末は ACTION_OPEN_DOCUMENT と
-  ACCESS_MEDIA_LOCATION と setRequireOriginal。どちらもバイトのまま写す。
+  ACCESS_MEDIA_LOCATION と setRequireOriginal。どちらもバイトのまま写し、HEIC・HEIF は ImageDecoder で JPEG に直して
+  撮った所・時・機械の EXIF を写す（Android 9 から。画は立てて、向きは 1）。
+- どちらも、直せなかった HEIC は元の形のまま渡す（アプリの側が、入れられない訳を一行で言う）。
 """
 
 from __future__ import annotations

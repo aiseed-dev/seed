@@ -69,6 +69,7 @@ SCREENS = [
 
 
 SETUP_ROUTE = "/setup"  # 準備の画面（setup.ROUTE と同じ）
+DEVICE_INFO_WAIT_S = 5  # 端末の言語を待つ秒（開く時に一度だけ）
 
 NAV_BUTTON = 48  # 上の端の印一つの幅（スマートフォンの既定。PC は 40 で、少し余る）
 NAV_FIXED = 3  # 必ず置く印: 歯車、フォルダー、ID の丸い印（設計書 §5.28）
@@ -110,8 +111,10 @@ class FieldApp:
 class App:
     """一つの窓の状態。"""
 
-    def __init__(self, page: ft.Page, folder: str | None = None) -> None:
+    def __init__(self, page: ft.Page, folder: str | None = None, device_lang: str | None = None) -> None:
         self.page = page
+        # スマートフォンの端末の言語（device_language で取った物）。PC は None で、seed.toml と OS の言語のまま
+        self.device_lang = device_lang
         got, pick = fields_mod.locate(None, folder)  # 畑の一覧の current も見る（記録の形 §19）
         if pick is not None:  # 畑のフォルダー（今いる所か、渡された物）
             base = Path(got).expanduser() if got else settings_mod.default_folder()
@@ -177,6 +180,10 @@ class App:
         self.fields: list[Folder] = [self.settings.field_folder(n) for n in self.settings.field_names]
         self.field_name: str | None = self.settings.current_field  # None はプロジェクト全体か、畑が一つ
         self.folder = self.settings.records
+        if self.device_lang:
+            # スマートフォンでは端末の言語を使う。スマートフォンには seed.toml の language を替える所が無く（設定の行も
+            # 無く、ファイルはアプリの中）、そこに在るのは前の版が書いた既定の en だから。ここでは書かない
+            self.settings.language = self.device_lang
         prepare(self.folder, self.settings.language)  # 手引きの写しと CLAUDE.md も（もうあれば触らない）
         self.handbook = handbook_mod.load(self.folder)  # 呼び名と読みの key（設計書 §5.21）
         set_handbook(self.handbook)
@@ -213,11 +220,28 @@ class App:
         """畑が幾つもあるプロジェクトの全体を見ている（設計書 §5.12）。"""
         return bool(self.fields) and self.field_name is None
 
+    def whole_parts(self) -> list[tuple[str, Folder]]:
+        """プロジェクト全体で見出しごとに並べる物: 畑ごと、その後に根に在る記録（畑を選ぶ前にスマートフォンの根に
+        入った物。設計書 §5.34 の 3）。根に観察が無ければ畑だけ。"""
+        out = [(f.root.name, f) for f in self.fields]
+        bulk = Path(self.settings.bulk).expanduser() if self.settings.bulk else None
+        root = Folder(self.project, bulk=bulk)
+        if root.list_observations():
+            out.append((self.t("field_root"), root))
+        return out
+
     def for_field(self, folder: Folder) -> FieldApp:
         return FieldApp(self, folder)
 
     async def choose_field(self, name: str) -> None:
-        """プロジェクトの中の畑（空ならプロジェクト全体）を選ぶ: seed.toml の field を書き、開き直して描き直す。"""
+        """プロジェクトの中の畑（空ならプロジェクト全体）を選ぶ: seed.toml の field を書き、開き直して描き直す。
+
+        スマートフォンでは、家の PC の畑の並びにある名なら、ここに fields/<名>/ を置いてから選ぶ（設計書 §5.34 の 3）。
+        """
+        from seed.app import home_pc
+
+        if not home_pc.ensure_field(self, name):
+            return
         settings_mod.write_field(self.project, name)
         self.open_folder(str(self.project))
         await self.go(urlparse(self.page.route or "/").path or "/")
@@ -477,9 +501,13 @@ class App:
         settings_form.open_form(self)
 
     def show_projects(self, e=None) -> None:
-        from seed.app import cards  # cards は main を読むので、使う時に取る
+        from seed.app import cards, home_pc  # cards は main を読むので、使う時に取る
 
-        self.page.show_dialog(cards.project_sheet(self))
+        sheet = cards.project_sheet(self)
+        self.page.show_dialog(sheet)
+        if home_pc.is_phone(self) and self.settings.to_home and self.settings.home_invite:
+            # 家の PC に畑の並びを聞き直す（網が無ければ前に受けた並びのまま。設計書 §5.34 の 3）
+            self.page.run_task(home_pc.refresh_sheet, self, sheet, cards.project_sheet)
 
     def screens(self) -> list[Screen]:
         """切り替えの並び。話す、写真、同梱のプラグイン、本人のプラグイン。"""
@@ -617,6 +645,15 @@ class App:
     def refresh(self) -> None:
         self.route_change()
 
+    def locale_change(self, e: ft.LocaleChangeEvent) -> None:
+        """アプリを開いている間に端末の言語が替わった（スマートフォン）。表示とこれからの読みの言語を替えて描き直す。"""
+        got = lang.from_locales(e.locales)
+        if not got or got == self.device_lang:
+            return
+        self.device_lang = got
+        self.settings.language = self.lang = got
+        self.refresh()
+
     async def go(self, route: str) -> None:
         if urlparse(self.page.route or "/").path != route:
             await self.page.push_route(route)
@@ -633,10 +670,16 @@ class App:
         self.page.show_dialog(ft.SnackBar(ft.Text(text)))
 
     # --- サーバー
-    def client(self, settings: settings_mod.Settings | None = None) -> Client:
+    def client(self, settings: settings_mod.Settings | None = None, reader: bool = False) -> Client:
         """今の設定のサーバーへの Client。settings を渡すと、その設定の送り先と token で（送り始めに持った物。
-        送る間に ID を替えても、前の ID の物を新しい送り先へ、新しい token で送らない。設計書 §5.28 の 5）。"""
+        送る間に ID を替えても、前の ID の物を新しい送り先へ、新しい token で送らない。設計書 §5.28 の 5）。
+
+        reader なら、写真の読みと話すと動画の送り先（家の PC が決まっていればその PC と、その PC の招待コード。
+        設計書 §5.34 の 2）。家の PC が無ければ外のサーバー（預かり §5.27 なら預かり）へ、今まで通り。
+        """
         st = settings or self.settings
+        if reader and st.to_home:
+            return Client(st.reader, st.token, self.lang, invite=st.reader_invite)
         return Client(st.server, st.token, self.lang, invite=st.invite)
 
     async def call(self, method: str, *args):
@@ -705,13 +748,42 @@ def _then_set(handler, ev: asyncio.Event):
     return h
 
 
+async def device_language(page: ft.Page) -> str | None:
+    """スマートフォンのアプリの端末の言語（'ja' など）。PC と Web 版、取れない時は None。
+
+    スマートフォンでは Python に LANG などが無く、lang.os_language が何も返さない。Flet の端末の情報
+    （get_device_info の locales。Flutter の PlatformDispatcher.locales）の初めの言語を使う。
+    """
+    if getattr(page, "web", False) or getattr(page, "platform", None) not in capture.MOBILE:
+        return None
+    try:
+        info = await asyncio.wait_for(page.get_device_info(), DEVICE_INFO_WAIT_S)
+    except Exception as ex:  # noqa: BLE001  取れなければ今まで通り（seed.toml と OS の言語）
+        log.info("device language: %s", ex)
+        return None
+    return lang.from_locales(getattr(info, "locales", None))
+
+
+async def home_start(app: App) -> None:
+    """開いた時に一度: server_url が家の PC だった古い形を移し（網が無ければ次に開いた時）、スマートフォンで家の PC が
+    決まっていれば畑の並びを聞いて覚える（網が無い畑で選べる様に）。設計書 §5.34 の 2、3。"""
+    from seed.app import home_pc
+
+    if await home_pc.migrate(app):
+        app.refresh()
+    await home_pc.fetch(app)
+
+
 def make_main(folder: str | None = None) -> Callable[[ft.Page], object]:
     async def main(page: ft.Page) -> None:
         page.title = "seed"
         theme.apply(page)
         log.info("session: web=%s route=%s", page.web, page.route)
-        app = App(page, folder)
+        device = await device_language(page)
+        app = App(page, folder, device_lang=device)
         page.on_route_change = app.route_change
+        if device:
+            page.on_locale_change = app.locale_change
         from seed.app import setup
 
         if urlparse(page.route or "/").path == SETUP_ROUTE:  # 道で /setup を開いた（ブラウザで確かめる時）
@@ -722,6 +794,7 @@ def make_main(folder: str | None = None) -> Callable[[ft.Page], object]:
         else:
             app.route_change()
         page.run_task(talk.tell_loose, app)  # 畑に入っていない写真を後ろで探す（設計書 §5.17）
+        page.run_task(home_start, app)  # 家の PC の古い形を移し、畑の並びを聞く（設計書 §5.34）
         # 「アプリを開いたら始める」（PC のアプリだけ。設計書 §5.19）
         if app.settings.home_start == pc_rows.AUTO:
             page.run_task(pc_rows.auto_start, app)

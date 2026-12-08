@@ -6,6 +6,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -15,6 +17,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
+import androidx.exifinterface.media.ExifInterface
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -25,6 +28,8 @@ import java.io.File
 
 /**
  * 写真ライブラリーから写真と動画を選び、アプリの一時の場所（cacheDir/seed-pick）にバイトのまま写して道を返す。
+ * HEIC・HEIF は、写した後に JPEG に直す（アプリの側には HEIC を開く部品が無い）。直せなければ元の形のまま渡し、
+ * アプリの側が入れられない訳を一行で言う。
  *
  * - 写真の選び手（MediaStore.ACTION_PICK_IMAGES）が在れば、それに位置を求める印
  *   （EXTRA_REQUEST_LOCATION_METADATA_ACCESS）を付けて開く。印を知らない古い選び手は印を見ない。
@@ -45,6 +50,32 @@ class SeedMediaPickPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
 
         // MediaStore.EXTRA_REQUEST_LOCATION_METADATA_ACCESS。どの SDK でも通るよう、文字のまま書く
         private const val EXTRA_LOCATION = "android.provider.extra.REQUEST_LOCATION_METADATA_ACCESS"
+
+        private const val JPEG_QUALITY = 92 // iPhone の側（jpegQuality 0.92）と同じ
+        private val HEIF_MIMES = setOf("image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence")
+
+        // ISO の箱 ftyp の主の印のうち、HEIF の物（mif1・msf1 は AVIF も使うが、それも JPEG に直してよい）
+        private val HEIF_BRANDS = setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1")
+
+        // JPEG に写す EXIF（アプリが読む撮った所・時・方角と、撮った機械）。向き（Orientation）は写さない（toJpeg）
+        private val EXIF_TAGS = arrayOf(
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_ALTITUDE,
+            ExifInterface.TAG_GPS_ALTITUDE_REF,
+            ExifInterface.TAG_GPS_TIMESTAMP,
+            ExifInterface.TAG_GPS_DATESTAMP,
+            ExifInterface.TAG_GPS_IMG_DIRECTION,
+            ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_DATETIME,
+            ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+            ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+        )
     }
 
     private var channel: MethodChannel? = null
@@ -243,7 +274,78 @@ class SeedMediaPickPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
             dest.delete()
             return null
         }
+        // HEIC は、上で開いた物（場所を外さない物）の写しから JPEG に直す。場所は写しの EXIF から写すので、
+        // original の意味（端末が場所を外さずに渡したか）は直しても変わらない
+        if (kind == "photo" && isHeif(mime, dest)) {
+            val stem = dest.name.substringBeforeLast('.')
+            var jpeg = File(dir, "$stem.jpg")
+            if (jpeg == dest) jpeg = File(dir, "$stem-jpeg.jpg") // 名は .jpg で中は HEIC の物
+            if (toJpeg(dest, jpeg)) {
+                dest.delete()
+                return mapOf("path" to jpeg.absolutePath, "kind" to kind, "original" to original)
+            }
+            jpeg.delete() // 直せなかった物は元の形のまま渡す
+        }
         return mapOf("path" to dest.absolutePath, "kind" to kind, "original" to original)
+    }
+
+    /** HEIC・HEIF か。MIME（ContentResolver.getType）か、写しの頭（ftyp の主の印）で見る。 */
+    private fun isHeif(mime: String, file: File): Boolean {
+        if (mime.lowercase() in HEIF_MIMES) return true
+        return try {
+            file.inputStream().use { input ->
+                val head = ByteArray(12)
+                input.read(head) == 12 &&
+                    String(head, 4, 4, Charsets.US_ASCII) == "ftyp" &&
+                    String(head, 8, 4, Charsets.US_ASCII) in HEIF_BRANDS
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * HEIC・HEIF の src を JPEG（質 92）にして dest に書き、撮った所・時・機械の EXIF を写す。画を直せなければ false。
+     *
+     * 向き: ImageDecoder は元の向き（HEIF の irot・imir、EXIF の Orientation）を画素に当てて、立てた画を返す
+     * （BitmapFactory は当てない）。だから画素は立てたまま書き、Orientation は 1（そのまま）にする。元の
+     * Orientation を写すと、アプリの側（ImageOps.exif_transpose）がもう一度回してしまう。
+     * HEIF を読めるのは Android 9（API 28）から。それより古い端末は直さない。
+     */
+    private fun toJpeg(src: File, dest: File): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        var bitmap: Bitmap? = null
+        try {
+            val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(src)) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE // compress で読む画素を手元に
+            }
+            bitmap = decoded
+            var eight = decoded
+            if (decoded.config != Bitmap.Config.ARGB_8888) {
+                // 10 bit の HEIF（RGBA_1010102、RGBA_F16）は 8 bit にしてから JPEG に
+                eight = decoded.copy(Bitmap.Config.ARGB_8888, false) ?: return false
+                decoded.recycle()
+                bitmap = eight
+            }
+            val wrote = dest.outputStream().use { eight.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+            if (!wrote) return false
+        } catch (e: Throwable) { // 大きな画で OutOfMemoryError も来る
+            Log.w(TAG, "could not turn ${src.name} into JPEG: ${e.message}")
+            return false
+        } finally {
+            bitmap?.recycle()
+        }
+        try {
+            val from = ExifInterface(src.absolutePath)
+            val to = ExifInterface(dest.absolutePath)
+            for (tag in EXIF_TAGS) from.getAttribute(tag)?.let { to.setAttribute(tag, it) }
+            to.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            to.saveAttributes()
+        } catch (e: Exception) {
+            // 画は直せたが EXIF を写せなかった。写真は入れられるので JPEG を渡す（場所が無ければアプリの側が一行で言う）
+            Log.w(TAG, "could not copy EXIF of ${src.name}: ${e.message}")
+        }
+        return true
     }
 
     /** 選んだ物の名（拡張子付き）。名に拡張子が無ければ MIME から足す。道の区切りは使わない。 */

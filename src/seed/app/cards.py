@@ -18,7 +18,7 @@ from seed import fields as fields_mod
 from seed import highlights as H
 from seed import ids as ids_mod
 from seed import records as R
-from seed.app import capture, hold_link, photo, theme
+from seed.app import capture, hold_link, home_pc, photo, theme
 from seed.app.strings import DISCORD_URL, error_text
 from seed.cli import load_plan
 from seed.records import Connection, Observation, Public
@@ -567,8 +567,10 @@ def settings_card(app: App) -> list[ft.Control]:
     if pc and local.available():
         out += remote_rows(app)
 
-    # 家のサーバー（seed home。設計書 §5.13）に送っているなら一行。まだ聞いていなければ一度だけ聞きに行く
-    if route(app) == "server" and app.settings.invite and not st.get("home_asked"):
+    # 家の PC（home_url。設計書 §5.34 の 2）に送っているなら一行。古い形（server_url が家のサーバー）は、
+    # まだ聞いていなければ一度だけ聞きに行く
+    old_home = not app.settings.to_home and route(app) == "server" and app.settings.invite
+    if old_home and not st.get("home_asked"):
         st["home_asked"] = True
 
         async def ask_home() -> None:
@@ -578,7 +580,9 @@ def settings_card(app: App) -> list[ft.Control]:
                 app.refresh()
 
         app.page.run_task(ask_home)
-    if client.known_home(app.settings.server):
+    if app.settings.to_home:
+        out.append(theme.muted(t("set_home", url=app.settings.home_url)))
+    elif client.known_home(app.settings.server):
         out.append(theme.muted(t("set_home", url=app.settings.server)))
     elif hold_link.on_hold(app):  # 預かり（設計書 §5.27）。覚えを見るだけ（網に出ない）
         # まだ入っていない（token が無い）時は「送っています」と言わない（検-098 の 3）
@@ -600,7 +604,8 @@ def settings_card(app: App) -> list[ft.Control]:
 
         app.page.run_task(find_home, app)
 
-    out.append(ft.TextButton(t("set_find_home"), on_click=find_pc))
+    if home_pc.is_phone(app):  # 探すのはスマートフォンだけ（PC は受ける側。設計書 §5.34 の 1）
+        out.append(ft.TextButton(t("set_find_home"), on_click=find_pc))
     out.append(ft.TextButton(t("set_server_change"), on_click=change_server))
     out.append(
         ft.Row(
@@ -645,9 +650,11 @@ def project_sheet(app: App) -> ft.BottomSheet:
         ft.Text(t("project_current"), weight=ft.FontWeight.BOLD),
         theme.muted(app.folder_label),
     ]
-    if app.fields:
+    # スマートフォンで家の PC が決まっていれば、PC の畑の並び（前に受けた物。網が無くても出る。設計書 §5.34 の 3）
+    names = home_pc.panel_names(app) or [f.root.name for f in app.fields]
+    if names:
         here = app.field_name
-        for name, label in [("", t("project_whole")), *((f.root.name, f.root.name) for f in app.fields)]:
+        for name, label in [("", t("project_whole")), *((n, n) for n in names)]:
             on = name == (here or "")
             rows.append(
                 ft.TextButton(label, icon=ft.Icons.CHECK if on else None, disabled=on, on_click=choose(name))

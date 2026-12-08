@@ -1,5 +1,5 @@
 // 形は android_file_picker 2.1.3 の物に合わせた（Flet 1.1.0 の Android の雛形: AGP 8、android.newDsl=false、
-// android.builtInKotlin=false で通っている形）。androidx は使わない（Android の本体の API だけ）。
+// android.builtInKotlin=false で通っている形）。androidx は exifinterface だけ（HEIC を直した JPEG に EXIF を写す）。
 import com.android.build.gradle.LibraryExtension
 import groovy.lang.GroovyObject
 import org.gradle.kotlin.dsl.configure
@@ -78,4 +78,10 @@ configure<LibraryExtension> {
             }
         }
     }
+}
+
+// 1.4.2 は、アプリに既に入る版（Flutter の embedding が 1.4.1、camera_android_camerax の camera-core 1.6.2 が 1.4.2 を
+// 引く）。同じ版にして、アプリの組みで解く版を変えない。apply(plugin = ...) の形なので implementation の口は add で書く
+dependencies {
+    add("implementation", "androidx.exifinterface:exifinterface:1.4.2")
 }

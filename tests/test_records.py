@@ -374,6 +374,17 @@ def test_language_normalize_and_default(monkeypatch):
     assert lang.default_language(None) == "en"
 
 
+def test_language_from_the_phone_locales():
+    """スマートフォンの端末の言語の並び（Flet の Locale か dict）から、初めの読める言語。"""
+    import flet as ft
+
+    assert lang.from_locales([ft.Locale("ja", "JP"), ft.Locale("en", "US")]) == "ja"
+    assert lang.from_locales([{"language_code": "en", "country_code": "GB"}]) == "en"
+    assert lang.from_locales([ft.Locale("und"), ft.Locale("ja")]) == "ja"  # 決まっていない物は飛ばす
+    assert lang.from_locales([]) is None and lang.from_locales(None) is None
+    assert lang.from_locales([{"language_code": None}]) is None
+
+
 def test_language_strings():
     assert lang.t("Reading", "ja") == "読み" and lang.t("right", "ja") == "合う"
     assert lang.t("Reading", "sw") == "Reading"  # 無い言語は en

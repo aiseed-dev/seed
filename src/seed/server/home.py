@@ -52,6 +52,13 @@ def folder_for(st: settings_mod.Settings, field: str | None) -> Folder:
     return Folder(st.project, bulk=bulk)
 
 
+def field_list(home: Path) -> dict:
+    """畑の並び（fields/ の下のフォルダーの名）と今の畑（seed.toml の field。並びに無ければ空）。読むだけ。"""
+    names = settings_mod.field_names(home)
+    cur = settings_mod.read_field(home)
+    return {"fields": names, "current": cur if cur in names else ""}
+
+
 def store(
     st: settings_mod.Settings,
     folder: Folder,

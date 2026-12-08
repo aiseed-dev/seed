@@ -43,6 +43,7 @@ SECRETS = (
     "token",
     "invite",
     "invite_url",
+    "home_invite",
     "draw_token",
     "anthropic_key",
     "meta_key",
@@ -58,6 +59,7 @@ COMMENTS = {
     "claude_model": "自分の鍵で呼ぶモデル。空なら claude-opus-5-5。費用は本人に掛かる（claude-sonnet-5-5、claude-haiku-5-5 は安い）",
     "field": "今の畑（fields/ の下のフォルダーの名）。空ならプロジェクト全体（seed field use で変える）",
     "setup": "later なら、アプリを開いた時に準備の画面を出さない（歯車の「準備を見直す」からは開ける）",
+    "home_url": "家の PC（seed home）の URL。写真の読みと話すと動画はここへ送る（スマートフォンの歯車の「PC を探す」で入る）",
     "home_start": "auto なら、PC のアプリを開いた時に、スマートフォンから写真を受ける seed home を始める（歯車で選ぶ）",
     "bulk": "重い物（写真の元 originals/）を置く別の盤の道。空なら記録のフォルダーの中（seed keep --bulk で変える）",
 }
@@ -66,6 +68,7 @@ CREDENTIAL_COMMENTS = {
     "token": "触らない。公開の書き直しと取り下げに使う",
     "invite": "招待コード（Discord で渡す）。サーバーで読む・公開・一言に要る",
     "invite_url": "invite がどのサーバーの物か。違うサーバーへは invite を送らない（検-093）",
+    "home_invite": "家の PC（home_url）の 6 桁の招待コード。home_url の PC へだけ送る",
     "draw_token": "seed grow --draw の描く機械（halo の門）の token。Authorization: Bearer で送る",
     "anthropic_key": "自分の Claude の鍵（Anthropic の API の鍵）。アプリが Anthropic の API に直に送るだけ",
     "meta_key": "Meta の Model API の鍵。写真の覆い％（SAM 3.1）と声の書き取り（Muse Voice Transcribe）だけに使う",
@@ -75,7 +78,8 @@ CREDENTIAL_COMMENTS = {
 @dataclass
 class Settings:
     folder: str = DEFAULT_FOLDER
-    server_url: str = DEFAULT_SERVER
+    server_url: str = DEFAULT_SERVER  # 外のサーバー（公開、一言、照会、同定。家の PC が無ければ読みと話すも）
+    home_url: str = ""  # 家の PC（seed home。設計書 §5.34 の 2）。在れば写真の読みと話すと動画はここへ
     name: str = ""
     language: str = ""
     place_level: str = "city"
@@ -93,6 +97,7 @@ class Settings:
     invite_url: str = (
         ""  # invite がどのサーバーの物か（入れた時の相手）。空は古い形で、server_url の物とみなす
     )
+    home_invite: str = _field(default="", repr=False)  # 家の PC の招待コード。home_url へだけ送る
     draw_token: str = ""
     anthropic_key: str = _field(default="", repr=False)  # 値を repr（例外の文、ログ）に出さない
     meta_key: str = _field(default="", repr=False)  # SAM 3.1 と声の書き取り（meta.py）
@@ -154,6 +159,32 @@ class Settings:
         """呼ぶサーバー。override_url → 環境変数 SEED_SERVER_URL → server_url。前の二つはファイルに書かない。"""
         return (self.override_url or os.environ.get(ENV_SERVER) or self.server_url).rstrip("/")
 
+    @property
+    def to_home(self) -> bool:
+        """写真の読みと話すと動画を家の PC（home_url）へ送るか。この回だけのサーバー（--server-url、
+        SEED_SERVER_URL）を渡した時は、そちらを使う。"""
+        return bool(self.home_url.strip()) and not (self.override_url or os.environ.get(ENV_SERVER))
+
+    @property
+    def reader(self) -> str:
+        """写真の読みと話すと動画の送り先。家の PC が決まっていればそれ、無ければ外のサーバー（設計書 §5.34 の 2）。"""
+        return self.home_url.strip().rstrip("/") if self.to_home else self.server
+
+    @property
+    def reader_invite(self) -> str:
+        """reader へ送ってよい招待コード。家の PC には home_invite、外のサーバーには invite（違う相手へ送らない。検-093）。"""
+        return self.home_invite if self.to_home else self.invite
+
+    def set_home(self, url: str) -> None:
+        """家の PC の URL を置く。前と違う PC なら、前の PC の招待コードは消す（新しい相手へ送らない。検-093）。
+
+        外のサーバー（server_url、invite、invite_url）と読む所（read）には触らない（設計書 §5.34 の 2）。
+        """
+        url = url.strip().rstrip("/")
+        if url != self.home_url.strip().rstrip("/"):
+            self.home_invite = ""
+        self.home_url = url
+
     def invite_for(self, server: str) -> str:
         """server へ送ってよい招待コード（token）。組の URL と違えば空（--server-url、SEED_SERVER_URL、URL を
         替えた後に、前の相手の token を送らない。検-093）。組が無い古い形は server_url の物とみなす。"""
@@ -178,6 +209,8 @@ class Settings:
             if f.name == "setup" and not self.setup:  # 「今はしない」を押すまでは書かない
                 continue
             if f.name == "home_start" and not self.home_start:  # 選ぶまでは書かない
+                continue
+            if f.name == "home_url" and not self.home_url:  # 家の PC を見つけるまでは書かない
                 continue
             line = f"{f.name} = {_toml_str(self._raw(f.name))}"
             if f.name in COMMENTS:
@@ -308,6 +341,22 @@ def write_field(project: Path | str, name: str) -> Settings:
     st.field = name
     st.save()
     return st
+
+
+def move_home(st: Settings, keep: bool = True) -> None:
+    """server_url が家の PC（seed home）だった古い形を直す（設計書 §5.34 の 2）。聞くのは呼ぶ側（網に出る）。
+
+    keep なら、その URL と招待コードを home_url と home_invite に移す（家の PC がもう在れば、そちらを残す）。
+    keep が偽（PC のアプリ。PC は家の PC へ送らない）なら移さない。どちらも server_url は既定に戻し、
+    家の PC の招待コードを外のサーバーの欄から消す。外のサーバーの物と組になった招待コードは残す。
+    """
+    url = st.server_url.strip().rstrip("/")
+    code = st.invite_for(url)
+    if keep and not st.home_url.strip():
+        st.home_url, st.home_invite = url, code
+    st.server_url = DEFAULT_SERVER
+    if code:
+        st.invite = ""
 
 
 def write_secret(path: Path, text: str) -> None:

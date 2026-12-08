@@ -9,7 +9,7 @@ import tomllib
 import flet as ft
 import httpx
 import pytest
-from test_app import App, FakePage, texts
+from test_app import App, FakePage, form_fields, texts
 from test_photos import make_jpeg
 
 from seed import client
@@ -184,7 +184,7 @@ def test_settings_form_claims_on_a_hold(app, hold):
     app.show_settings()
     dlg = app.page.dialogs[-1]
     assert app.t("hold_login_button") in texts(dlg.content)
-    _url, invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
+    _url, invite, _key = form_fields(app, dlg)
     invite.value = CODE
     run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "save_claim")
@@ -197,7 +197,7 @@ def test_changing_the_server_to_a_hold_opens_the_login(app, hold):
     app.settings.server_url = "https://seed.example"
     app.show_settings()
     dlg = app.page.dialogs[-1]
-    url, _invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
+    url, _invite, _key = form_fields(app, dlg)
     url.value = URL
     run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     fn, args = next(q for q in app.page.queued if q[0].__name__ == "server_changed")
@@ -489,7 +489,7 @@ def test_changing_the_server_in_the_form_drops_the_old_token(app, hold):
     app.settings.invite = "old-token-for-seed-example"
     app.show_settings()
     dlg = app.page.dialogs[-1]
-    url, _invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
+    url, _invite, _key = form_fields(app, dlg)
     url.value = URL
     run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert app.settings.invite == ""
@@ -503,7 +503,7 @@ def test_same_save_with_a_new_code_keeps_the_new_code(app, hold):
     app.settings.invite = "old-token"
     app.show_settings()
     dlg = app.page.dialogs[-1]
-    url, invite, _key = [c for c in dlg.content.controls if isinstance(c, ft.TextField)]
+    url, invite, _key = form_fields(app, dlg)
     url.value, invite.value = "https://other.example", "new-invite-0001"
     run(dlg.actions[-1].on_click(None))  # 保存（閉じ終わってから作り直す）
     assert app.settings.invite == "new-invite-0001"

@@ -2,8 +2,13 @@
 """設定のフォーム（上の端の歯車）。Claude に繋がっていなくても、ここで繋ぎ先を入れられる。
 
 作者 2026-11-07「スマートフォンの歯車を押したらきちんとフォームが表示されるようにして。現在の状態では入力をするところがない」。
-話すの画面は欄を置かない作りのままで、繋ぐための値（PC の URL、招待コード、読む所、自分の鍵）だけはここで入れる。
+話すの画面は欄を置かない作りのままで、繋ぐための値（家の PC、外のサーバー、読む所、自分の鍵）だけはここで入れる。
 鍵と招待コードの値は、画面に伏せ字で出し、やり取りにも記録にもログにも残さない。
+
+並びは端末の役で分ける（設計書 §5.34 の 1）。PC のアプリは受ける側: 「スマートフォンから写真を受ける」、Claude を呼ぶ所、
+自分の鍵、外のサーバー、外の AI。「PC を探す」は出さない（PC が自分を見つけ、外のサーバーの欄を替えたため。12-08）。
+スマートフォン（と画面を確かめる Web 版）は送る側: 「家の PC」（PC を探す、6 桁、繋いでいる PC）、外のサーバー、
+Claude を呼ぶ所、自分の鍵、外の AI。家の PC の欄（home_url、home_invite）と外のサーバーの欄（server_url、invite）は別に持つ。
 """
 
 from __future__ import annotations
@@ -15,7 +20,7 @@ from typing import TYPE_CHECKING
 import flet as ft
 
 from seed import client, local
-from seed.app import capture, consent, hold_link, pc_rows, theme
+from seed.app import capture, consent, hold_link, home_pc, pc_rows, theme
 from seed.app.strings import PRIVACY_URL, error_text
 
 if TYPE_CHECKING:
@@ -93,8 +98,11 @@ def pickup_line(app: App, got: dict) -> str:
     return app.t("pickup_in", name=str(got.get("name") or ""), expires=str(got.get("expires") or ""))
 
 
-def apply(app: App, url: str, invite: str, key: str, read: str | None) -> None:
-    """保存する。空の欄はそのまま（鍵と招待コードは、入れた時だけ替える）。"""
+def apply(app: App, url: str, invite: str, key: str, read: str | None, home_code: str = "") -> None:
+    """保存する。空の欄はそのまま（鍵と招待コードは、入れた時だけ替える）。
+
+    url と invite は外のサーバー、home_code は家の PC の 6 桁（home_invite。外のサーバーの欄には触らない）。
+    """
     s = app.settings
     url = url.strip().rstrip("/")
     if url and url != s.server_url:
@@ -106,6 +114,8 @@ def apply(app: App, url: str, invite: str, key: str, read: str | None) -> None:
         s.invite = "".join(invite.split())
     if key.strip():
         s.anthropic_key = key.strip()
+    if home_code.strip():
+        s.home_invite = "".join(home_code.split())
     if read in ("local", "key", "server"):
         s.read = read
     s.save()
@@ -116,6 +126,17 @@ def apply(app: App, url: str, invite: str, key: str, read: str | None) -> None:
 def open_form(app: App) -> None:
     t = app.t
     s = app.settings
+    phone = home_pc.is_phone(app)  # 送る側（スマートフォン、画面を確かめる Web 版）か、受ける側（PC）か
+    home_code = ft.TextField(  # 家の PC の 6 桁（home_invite）。スマートフォンだけ
+        label=t("form_home_code"),
+        hint_text=t("form_keep") if s.home_invite else t("form_invite_hint"),
+        password=True,
+        can_reveal_password=True,
+        keyboard_type=ft.KeyboardType.NUMBER,
+        autocorrect=False,
+        dense=True,
+    )
+    home_line = theme.muted(t("form_home_now", url=s.home_url) if s.home_url else t("form_home_none"))
     url = ft.TextField(
         label=t("form_url"),
         value=s.server_url or "",
@@ -146,6 +167,12 @@ def open_form(app: App) -> None:
     used = route(app) or s.read
     now = used if used in choices else ("server" if "server" in choices else choices[0])
 
+    def label(c: str) -> str:
+        """読む所の名。家の PC が決まっているスマートフォンでは、サーバーは家の PC（設計書 §5.34 の 2）。"""
+        if c == "server" and phone and s.to_home:
+            return t("set_read_home")
+        return t(f"set_read_{c}", model=s.model)
+
     def choice(c: str) -> ft.Control:
         """丸と名。名は折り返す（Radio の label は折り返さず、スマートフォンの幅では枠の外へ出る）。"""
 
@@ -156,7 +183,7 @@ def open_form(app: App) -> None:
         return ft.Row(
             [
                 ft.Radio(value=c),
-                ft.Container(ft.Text(t(f"set_read_{c}", model=s.model)), expand=True, on_click=pick),
+                ft.Container(ft.Text(label(c)), expand=True, on_click=pick),
             ],
             spacing=4,
         )
@@ -168,14 +195,15 @@ def open_form(app: App) -> None:
     status = ft.Text("", size=13)
 
     async def find(e) -> None:
-        from seed import discover
-
+        """家の PC を探す。見つかれば home_url にだけ書く（外のサーバーの欄と読む所には触らない。設計書 §5.34 の 2）。"""
         status.value = t("form_finding")
         app.page.update()
-        got = await asyncio.to_thread(discover.find_home)
-        if got:
-            url.value = got.rstrip("/")
-            read.value = "server"
+        kind, got = await home_pc.find(app)
+        if kind == "moved":  # 探す間に ID を替えた。替えた先の窓には触らない（検-121）
+            return
+        if kind == "found":
+            home_line.value = t("form_home_now", url=got)
+            home_code.hint_text = t("form_keep") if app.settings.home_invite else t("form_invite_hint")
             status.value = t("form_found")
         else:
             status.value = t("home_not_found")
@@ -188,7 +216,7 @@ def open_form(app: App) -> None:
         """窓を閉じ、閉じ終わってから戻る。この後に画面を作り直す（先に作り直すと窓が残る。App.close_dialogs）。"""
         await app.close_dialogs(upto=dialog)  # dialog は下で作る歯車の窓
 
-    async def save_claim(typed: str, url_v: str, key_v: str, read_v: str | None) -> None:
+    async def save_claim(typed: str, url_v: str, key_v: str, read_v: str | None, home_v: str = "") -> None:
         st = app.settings
         kind, got = await asyncio.to_thread(claim_pickup, hold_link.Pinned(app, st), url_v, typed)
         if (
@@ -200,15 +228,19 @@ def open_form(app: App) -> None:
             ):  # 送り先を替えていない時だけ
                 hold_link.fresh(app, st)  # その間に同じ置き場へ書かれた物を、古い st で消さない
                 st.invite = got["token"]
+                if home_v.strip():  # 同じ保存で打った家の PC の 6 桁も、打った時の ID に
+                    st.home_invite = "".join(home_v.split())
                 hold_link.save_pinned(app, st)  # 戻った窓の設定にも置く（A → B → A。後の保存で消さない）
             return
         if kind == "error":
             status.value = error_text(got, app.lang, server=url_v or app.settings.server)
             app.page.update()
             return
-        apply(app, url_v, got["token"] if kind == "ok" else typed, key_v, read_v)
+        apply(app, url_v, got["token"] if kind == "ok" else typed, key_v, read_v, home_v)
         key.value = ""
         await closed()
+        if home_v.strip():
+            app.page.run_task(home_pc.fetch, app)  # 家の PC の畑の並びを聞いて覚える
         app.toast(pickup_line(app, got) if kind == "ok" else t("form_saved"))
         app.refresh()
         if kind == "ok" and hold_link.on_hold(
@@ -222,20 +254,24 @@ def open_form(app: App) -> None:
             status.value = "\n".join(t(b) for b in bad)
             app.page.update()
             return
+        home_v = home_code.value or ""
+        home_code.value = ""  # 値を部品に残さない
         if wants_claim(app, url.value or "", invite.value or ""):
             typed, url_v, key_v, read_v = invite.value or "", url.value or "", key.value or "", read.value
             invite.value = ""  # 値を部品に残さない（鍵は、替えが通ってから消す）
             status.value = t("form_claiming")
             app.page.update()
-            app.page.run_task(save_claim, typed, url_v, key_v, read_v)
+            app.page.run_task(save_claim, typed, url_v, key_v, read_v, home_v)
             return
         new_url = (url.value or "").strip().rstrip("/")
         changed = bool(new_url) and new_url != s.server_url
-        apply(app, url.value or "", invite.value or "", key.value or "", read.value)
+        apply(app, url.value or "", invite.value or "", key.value or "", read.value, home_v)
         invite.value = key.value = ""  # 値を部品に残さない
         await closed()
         app.toast(t("form_saved"))
         app.refresh()
+        if home_v.strip():
+            app.page.run_task(home_pc.fetch, app)  # 家の PC の畑の並びを聞いて覚える
         if changed:  # 新しいサーバーが預かりなら、入る頁を開く（設計書 §5.27 の 13）
             app.page.run_task(hold_link.server_changed, app)
 
@@ -288,36 +324,49 @@ def open_form(app: App) -> None:
 
     ai_box.controls = consent.rows(app, ai_redraw)
 
-    body: list[ft.Control] = [
-        ft.TextButton(t("form_setup"), icon=ft.Icons.CHECKLIST, on_click=setup),
-        theme.subheading(t("form_pc")),
-        ft.FilledTonalButton(t("set_find_home"), icon=ft.Icons.WIFI_FIND, on_click=find),
+    hold_rows: list[ft.Control] = (
+        [
+            ft.TextButton(t("hold_login_button"), on_click=login),
+            ft.TextButton(t("form_hold_me"), icon=ft.Icons.MANAGE_ACCOUNTS_OUTLINED, on_click=open_me),
+            theme.muted(t("form_hold_me_note")),
+        ]
+        if hold_link.on_hold(app)
+        else []
+    )
+    # 外のサーバー（公開、一言、照会。家の PC が無いスマートフォンでは読みと話すも）
+    server_rows: list[ft.Control] = [
+        theme.subheading(t("form_server")),
         url,
         invite,
-        *(
-            [
-                ft.TextButton(t("hold_login_button"), on_click=login),
-                ft.TextButton(t("form_hold_me"), icon=ft.Icons.MANAGE_ACCOUNTS_OUTLINED, on_click=open_me),
-                theme.muted(t("form_hold_me_note")),
-            ]
-            if hold_link.on_hold(app)
-            else []
-        ),
-        theme.muted(t("form_pc_note")),
-        theme.subheading(t("form_read")),
-        read,
+        *hold_rows,
+        theme.muted(t("form_server_note")),
+    ]
+    read_rows: list[ft.Control] = [theme.subheading(t("form_read")), read]
+    key_rows: list[ft.Control] = [
         theme.subheading(t("form_key_title")),
         key,
+        *([remover] if s.anthropic_key else []),
     ]
-    if s.anthropic_key:
-        body.append(remover)
-    body += [
+    ai_rows: list[ft.Control] = [
         theme.subheading(t("form_ai_title")),
         ai_box,
         ft.TextButton(t("form_privacy"), icon=ft.Icons.PRIVACY_TIP_OUTLINED, on_click=privacy),
     ]
-    if pc_rows.shown(app):  # PC のアプリだけ: スマートフォンから写真を受ける、新しくする（設計書 §5.19）
-        body += pc_rows.section(app)
+    body: list[ft.Control] = [ft.TextButton(t("form_setup"), icon=ft.Icons.CHECKLIST, on_click=setup)]
+    if phone:  # 送る側: 家の PC、外のサーバー、Claude を呼ぶ所、自分の鍵、外の AI（設計書 §5.34 の 1）
+        body += [
+            theme.subheading(t("form_home")),
+            ft.FilledTonalButton(t("set_find_home"), icon=ft.Icons.WIFI_FIND, on_click=find),
+            home_line,
+            home_code,
+            theme.muted(t("form_home_note")),
+            *server_rows,
+            *read_rows,
+            *key_rows,
+            *ai_rows,
+        ]
+    else:  # 受ける側（PC）: スマートフォンから写真を受ける（と新しくする）、Claude を呼ぶ所、自分の鍵、外のサーバー、外の AI
+        body += [*pc_rows.section(app), *read_rows, *key_rows, *server_rows, *ai_rows]
     body.append(status)
     dialog = ft.AlertDialog(
         title=ft.Text(t("nav_settings")),
